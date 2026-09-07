@@ -34,7 +34,14 @@ const apiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Слишком много запросов', code: 'RATE_LIMIT' },
-  skip: (req) => req.path === '/health',
+});
+
+const healthLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 500,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Слишком много запросов', code: 'RATE_LIMIT' },
 });
 
 app.use('/api/', apiLimiter);
@@ -43,7 +50,7 @@ app.use('/api/', apiLimiter);
 app.use('/profile-info', profileInfoRouter);
 app.use(authMiddleware);
 
-app.get('/health', (req, res) => {
+app.get('/health', healthLimiter, (req, res) => {
   res.json({ status: 'ok' });
 });
 
