@@ -1439,6 +1439,9 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
   "pythonPath": "C:\\Python\\python.exe",
   "parallelLimit": 2,
   "proxyCheckParallel": 5,
+  "defaultRunParallelLimit": 2,
+  "defaultScheduleParallelLimit": 2,
+  "defaultScheduleMaxAttempts": 3,
   "availableProjects": ["example_project", "another_project", ...]
 }
 ```
@@ -1446,6 +1449,11 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 `proxyCheckParallel` — `POST /api/proxies/distribute/preview` 的工作池宽度
 （`system_config.proxy_check_parallel`，1..10，默认 5）。应用于下一次检查操作，
 不影响正在进行的检查。配置中的无效值回退到默认值。
+
+`defaultRunParallelLimit`、`defaultScheduleParallelLimit`、`defaultScheduleMaxAttempts` —
+创建默认值（`system_config`）：新任务并行限制（1..20，默认 2）、新计划并行限制
+（1..20，默认 2）、计划运行最大重试次数（1..5，默认 3）。**仅应用于新实体；
+现有 runs/schedules/scheduled_runs 不会重新计算。** 配置中的空值或无效值回退到默认值。
 
 ---
 
@@ -1459,11 +1467,18 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
   "stAuto0Path": "/path/to/automation",
   "pythonPath": "/path/to/python",
   "parallelLimit": 3,
-  "proxy_check_parallel": 5
+  "proxy_check_parallel": 5,
+  "default_run_parallel_limit": 4,
+  "default_schedule_parallel_limit": 4,
+  "default_schedule_max_attempts": 3
 }
 ```
 
 **响应 (400)：** `proxy_check_parallel` 超出 1..10 — 值不会保存。
+同理 `default_run_parallel_limit`/`default_schedule_parallel_limit` 超出 1..20 和
+`default_schedule_max_attempts` 超出 1..5。每个字段均可独立省略。
+
+三个创建默认值字段**仅应用于新的**任务、计划及其运行尝试；现有实体不受影响。
 
 **响应 (200)：**
 ```json

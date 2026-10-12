@@ -1,6 +1,6 @@
 const { logger } = require('../logger');
 const { getDatabase } = require('../db');
-const { createScheduleQueries, createScheduledRunQueries } = require('../db/queries');
+const { createScheduleQueries, createScheduledRunQueries, readIntConfig } = require('../db/queries');
 const { broadcast } = require('../core/websocket');
 
 let intervalId = null;
@@ -175,14 +175,23 @@ async function processDueRuns(db) {
     const srq = createScheduledRunQueries(db);
     const scheduleQ = createScheduleQueries(db);
 
-    // Find due: status scheduled, planned <= now, next_retry_at null or <= now, attempt <3 (handled in query)
+    // Find due: status scheduled, planned <= now, next_retry_at null or <= now, attempt < max (config)
+    const maxAttempts = readIntConfig(db, 'default_schedule_max_attempts', 3, 5);
     const dueRows = db.prepare(`
       SELECT * FROM scheduled_runs
       WHERE status = 'scheduled' AND planned_start_at <= ?
         AND (next_retry_at IS NULL OR next_retry_at <= ?)
-        AND attempt_count < 3
+        AND attempt_count < ?
       ORDER BY planned_start_at ASC
-    `).all(nowIso, nowIso);
+    `).all(nowIso, nowIso, maxAttempts);
+
+    // Close orphans: rows whose attempt_count already reached the current max
+    // (e.g. after lowering default_schedule_max_attempts at runtime) would never
+    // be picked up by the due query again and would sit in 'scheduled' forever.
+    for (const failed of srq.closeOrphanedAtAttemptLimit(maxAttempts)) {
+      broadcastScheduledRun(failed);
+      logger.info({ scheduledRunId: failed.id, scheduleId: failed.schedule_id, maxAttempts }, 'Closed orphaned scheduled_run at attempt limit');
+    }
 
     for (const row of dueRows) {
       // Atomic claim

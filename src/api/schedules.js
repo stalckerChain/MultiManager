@@ -134,7 +134,8 @@ function createRouter() {
           time_of_day,
           days_of_week,
           is_active: !!is_active,
-          parallel_limit: parallel_limit || 2,
+          // дефолт default_schedule_parallel_limit применяется в createWithTemplate
+          parallel_limit: parallel_limit,
         }, validatedPairs);
         schedule = sq.getById(result.schedule.id);
       } else {

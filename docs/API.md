@@ -1611,6 +1611,9 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "pythonPath": "C:\\Python\\python.exe",
   "parallelLimit": 2,
   "proxyCheckParallel": 5,
+  "defaultRunParallelLimit": 2,
+  "defaultScheduleParallelLimit": 2,
+  "defaultScheduleMaxAttempts": 3,
   "availableProjects": ["example_project", "another_project", ...]
 }
 ```
@@ -1619,6 +1622,13 @@ an array of strings", "code": "BAD_REQUEST" }`.
 (`system_config.proxy_check_parallel`, 1..10, по умолчанию 5). Применяется к следующей
 операции проверки, запущенную не меняет. Некорректное значение в конфиге откатывается
 к дефолту.
+
+`defaultRunParallelLimit`, `defaultScheduleParallelLimit`, `defaultScheduleMaxAttempts` —
+дефолты создания новых сущностей (`system_config`): лимит параллельности новых задач
+(1..20, по умолчанию 2), новых расписаний (1..20, по умолчанию 2), максимальное число
+попыток запуска расписания при сбое (1..5, по умолчанию 3). **Применяются только к новым
+сущностям; существующие runs/schedules/scheduled_runs не пересчитываются.** Пустое или
+некорректное значение в конфиге откатывается к дефолту.
 
 ---
 
@@ -1632,11 +1642,19 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "stAuto0Path": "/path/to/automation",
   "pythonPath": "/path/to/python",
   "parallelLimit": 3,
-  "proxy_check_parallel": 5
+  "proxy_check_parallel": 5,
+  "default_run_parallel_limit": 4,
+  "default_schedule_parallel_limit": 4,
+  "default_schedule_max_attempts": 3
 }
 ```
 
 **Ответ (400):** `proxy_check_parallel` вне диапазона 1..10 — значение не сохраняется.
+Аналогично `default_run_parallel_limit`/`default_schedule_parallel_limit` вне 1..20 и
+`default_schedule_max_attempts` вне 1..5. Каждое поле опционально независимо.
+
+Три поля дефолтов создания применяются **только к новым** задачам, расписаниям и попыткам
+их запуска; существующие сущности не меняются.
 
 **Ответ (200):**
 ```json

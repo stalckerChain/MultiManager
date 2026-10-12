@@ -4,7 +4,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { getDatabase } = require('../db');
-const { createSystemConfigQueries, createProjectQueries, createMatrixQueries } = require('../db/queries');
+const { createSystemConfigQueries, createProjectQueries, createMatrixQueries, readIntConfig } = require('../db/queries');
 const { setToken, notifyToken } = require('./auth');
 const { closeAllWebSocketClients } = require('../core/websocket');
 const { logger } = require('../logger');
@@ -58,6 +58,10 @@ router.get('/automation', (req, res) => {
     proxyCheckParallel = 5;
   }
 
+  const defaultRunParallelLimit = readIntConfig(db, 'default_run_parallel_limit', 2, 20);
+  const defaultScheduleParallelLimit = readIntConfig(db, 'default_schedule_parallel_limit', 2, 20);
+  const defaultScheduleMaxAttempts = readIntConfig(db, 'default_schedule_max_attempts', 3, 5);
+
   let availableProjects = [];
   if (stAuto0Path) {
     const projectsDir = path.join(stAuto0Path, 'projects');
@@ -72,11 +76,11 @@ router.get('/automation', (req, res) => {
     }
   }
 
-  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, availableProjects });
+  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, availableProjects });
 });
 
 router.put('/automation', (req, res) => {
-  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel } = req.body;
+  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts } = req.body;
   // support both naming conventions
   if (global_parallel_limit === undefined && parallelLimit !== undefined) global_parallel_limit = parallelLimit;
 
@@ -121,6 +125,21 @@ router.put('/automation', (req, res) => {
       return res.status(400).json({ error: 'proxy_check_parallel must be integer 1..10' });
     }
     configQueries.set('proxy_check_parallel', String(n));
+  }
+
+  // Дефолты создания (ТЗ-6): применяются только к новым сущностям
+  const defaultLimits = [
+    ['default_run_parallel_limit', default_run_parallel_limit, 20, 'default_run_parallel_limit must be integer 1..20'],
+    ['default_schedule_parallel_limit', default_schedule_parallel_limit, 20, 'default_schedule_parallel_limit must be integer 1..20'],
+    ['default_schedule_max_attempts', default_schedule_max_attempts, 5, 'default_schedule_max_attempts must be integer 1..5'],
+  ];
+  for (const [key, raw, max, errMsg] of defaultLimits) {
+    if (raw === undefined) continue;
+    const n = parseInt(raw, 10);
+    if (!Number.isInteger(n) || n < 1 || n > max) {
+      return res.status(400).json({ error: errMsg });
+    }
+    configQueries.set(key, String(n));
   }
 
   logger.info({ stAuto0Path, pythonPath, parallelLimit: newLimit }, 'Настройки автоматизации сохранены');

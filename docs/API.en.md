@@ -1517,6 +1517,9 @@ If paths are not configured in the database, default values are used:
   "pythonPath": "C:\\Python\\python.exe",
   "parallelLimit": 2,
   "proxyCheckParallel": 5,
+  "defaultRunParallelLimit": 2,
+  "defaultScheduleParallelLimit": 2,
+  "defaultScheduleMaxAttempts": 3,
   "availableProjects": ["example_project", "another_project", ...]
 }
 ```
@@ -1525,6 +1528,12 @@ If paths are not configured in the database, default values are used:
 (`system_config.proxy_check_parallel`, 1..10, default 5). Applies to the next check
 operation; does not change a running one. An invalid value in the config falls back
 to the default.
+
+`defaultRunParallelLimit`, `defaultScheduleParallelLimit`, `defaultScheduleMaxAttempts` —
+creation defaults (`system_config`): parallel limit for new runs (1..20, default 2), new
+schedules (1..20, default 2), and maximum retry attempts for a scheduled run (1..5,
+default 3). **Applied to new entities only; existing runs/schedules/scheduled_runs are
+not recalculated.** An empty or invalid value in the config falls back to the default.
 
 ---
 
@@ -1538,11 +1547,19 @@ Update automation settings (paths, parallelLimit, proxy_check_parallel). If path
   "stAuto0Path": "/path/to/automation",
   "pythonPath": "/path/to/python",
   "parallelLimit": 3,
-  "proxy_check_parallel": 5
+  "proxy_check_parallel": 5,
+  "default_run_parallel_limit": 4,
+  "default_schedule_parallel_limit": 4,
+  "default_schedule_max_attempts": 3
 }
 ```
 
 **Response (400):** `proxy_check_parallel` outside 1..10 — the value is not saved.
+Likewise `default_run_parallel_limit`/`default_schedule_parallel_limit` outside 1..20 and
+`default_schedule_max_attempts` outside 1..5. Each field is independently optional.
+
+The three creation-default fields are applied to **new** runs, schedules and their run
+attempts only; existing entities are not changed.
 
 **Response (200):**
 ```json

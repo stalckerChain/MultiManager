@@ -3,7 +3,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const os = require('os');
 const { getDatabase } = require('../db');
-const { createRunQueries, createRunTaskQueries, createMatrixQueries, createSystemConfigQueries, createProfileQueries } = require('../db/queries');
+const { createRunQueries, createRunTaskQueries, createMatrixQueries, createSystemConfigQueries, createProfileQueries, readIntConfig } = require('../db/queries');
 const { RunExecutor } = require('../executor');
 const { stopProfile } = require('./browser');
 const { validate, runCreateSchema } = require('./validate');
@@ -33,6 +33,15 @@ function createRunsRouter(opts = {}) {
     return opts.configQueries || createSystemConfigQueries(getDb());
   }
 
+  // Дефолт создания из system_config; при неинициализированной БД — прежний хардкод.
+  function readDefault(key, fallback, max = Infinity) {
+    try {
+      return readIntConfig(getDb(), key, fallback, max);
+    } catch (_e) {
+      return fallback;
+    }
+  }
+
   router.get('/', (req, res) => {
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 20;
@@ -51,7 +60,7 @@ function createRunsRouter(opts = {}) {
     const now = new Date();
     const dateStr = now.toISOString().slice(0, 16).replace('T', ' ');
     const runName = name || `Run ${dateStr}`;
-    const run = getRuns().create({ name: runName, parallel_limit: parallel_limit || 2 });
+    const run = getRuns().create({ name: runName, parallel_limit: parallel_limit ?? readDefault('default_run_parallel_limit', 2, 20) });
 
     const ids = getRunTasks().batchInsert(run.id, enabledPairs.map(e => ({
       project_name: e.project_name,

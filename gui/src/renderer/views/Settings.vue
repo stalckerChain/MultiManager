@@ -63,6 +63,15 @@
         <a-form-item :label="t('settings.proxyCheckParallel')" :help="t('settings.proxyCheckParallelHelp')">
           <a-input-number v-model:value="automation.proxyCheckParallel" :min="1" :max="10" class="w-full" />
         </a-form-item>
+        <a-form-item :label="t('settings.defaultRunParallelLimit')" :help="t('settings.defaultRunParallelLimitHelp')">
+          <a-input-number v-model:value="automation.defaultRunParallelLimit" :min="1" :max="20" class="w-full" />
+        </a-form-item>
+        <a-form-item :label="t('settings.defaultScheduleParallelLimit')" :help="t('settings.defaultScheduleParallelLimitHelp')">
+          <a-input-number v-model:value="automation.defaultScheduleParallelLimit" :min="1" :max="20" class="w-full" />
+        </a-form-item>
+        <a-form-item :label="t('settings.defaultScheduleMaxAttempts')" :help="t('settings.defaultScheduleMaxAttemptsHelp')">
+          <a-input-number v-model:value="automation.defaultScheduleMaxAttempts" :min="1" :max="5" class="w-full" />
+        </a-form-item>
         <a-form-item v-if="automation.availableProjects && automation.availableProjects.length > 0" :label="t('settings.availableProjects')">
           <div class="flex flex-wrap gap-1 mb-2">
             <a-tag v-for="proj in automation.availableProjects" :key="proj">{{ proj }}</a-tag>
@@ -127,6 +136,9 @@ const automation = ref({
   pythonPath: '',
   parallelLimit: 2,
   proxyCheckParallel: 5,
+  defaultRunParallelLimit: 2,
+  defaultScheduleParallelLimit: 2,
+  defaultScheduleMaxAttempts: 3,
   availableProjects: [],
 });
 const savingAutomation = ref(false);
@@ -191,6 +203,9 @@ async function saveAutomationSettings() {
       pythonPath: automation.value.pythonPath,
       parallelLimit: automation.value.parallelLimit,
       proxy_check_parallel: automation.value.proxyCheckParallel,
+      default_run_parallel_limit: automation.value.defaultRunParallelLimit,
+      default_schedule_parallel_limit: automation.value.defaultScheduleParallelLimit,
+      default_schedule_max_attempts: automation.value.defaultScheduleMaxAttempts,
     });
     message.success(t('settings.automationSaved'));
   } catch (err) {

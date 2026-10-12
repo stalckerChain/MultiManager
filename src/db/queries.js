@@ -445,6 +445,21 @@ function createSystemConfigQueries(db) {
   };
 }
 
+// Читает целочисленный ключ system_config; пустое/битое/внедиапазонное значение → fallback.
+// max ограничивает сверху (защита от ручной правки БД в обход валидации PUT).
+// Единая точка чтения дефолтов создания (run/schedule лимиты, попытки ретраев).
+function readIntConfig(db, key, fallback, max = Infinity) {
+  try {
+    const row = db.prepare('SELECT value FROM system_config WHERE key = ?').get(key);
+    if (!row || row.value === null || row.value === undefined) return fallback;
+    const n = Number(String(row.value).trim());
+    if (!Number.isInteger(n) || n < 1 || n > max) return fallback;
+    return n;
+  } catch (_e) {
+    return fallback;
+  }
+}
+
 function createProjectQueries(db) {
   const insert = db.prepare(`
     INSERT INTO projects (name, display_name, module_path, class_name, is_active, default_config)
@@ -837,7 +852,7 @@ function createScheduleQueries(db) {
         db.prepare(`
           INSERT INTO runs (id, name, status, parallel_limit, total_tasks, completed_tasks, success_tasks, failed_tasks, started_at, completed_at)
           VALUES (?, ?, 'template', ?, ?, 0, 0, 0, NULL, NULL)
-        `).run(templateId, schedData.name || 'Template', schedData.parallel_limit || 2, taskPairs.length);
+        `).run(templateId, schedData.name || 'Template', schedData.parallel_limit ?? readIntConfig(db, 'default_schedule_parallel_limit', 2, 20), taskPairs.length);
         for (const pair of taskPairs) {
           db.prepare(`INSERT INTO run_tasks (run_id, project_name, profile_id, status) VALUES (?, ?, ?, 'pending')`).run(templateId, pair.project_name, pair.profile_id);
         }
@@ -1048,7 +1063,8 @@ function createScheduledRunQueries(db) {
       if (!row) return null;
       const now = new Date().toISOString();
       const nextAttempt = (row.attempt_count || 0) + 1;
-      if (nextAttempt >= 3) {
+      const maxAttempts = readIntConfig(db, 'default_schedule_max_attempts', 3, 5);
+      if (nextAttempt >= maxAttempts) {
         return this.markFailed(id, error);
       }
       const delays = [1, 5, 15]; // minutes for attempts 1,2,3
@@ -1059,6 +1075,24 @@ function createScheduledRunQueries(db) {
         WHERE id = ?
       `).run(nextAttempt, String(error).slice(0, 1000), now, nextRetry, id);
       return getByIdStmt.get(id);
+    },
+
+    // Закрыть осиротевшие scheduled-строки: attempt_count уже достиг текущего
+    // максимума (напр. после понижения default_schedule_max_attempts на лету) —
+    // полл их больше не возьмёт, а в failed их никто не переведёт.
+    closeOrphanedAtAttemptLimit(maxAttempts) {
+      const rows = db.prepare(`
+        SELECT * FROM scheduled_runs
+        WHERE status = 'scheduled' AND attempt_count >= ?
+      `).all(maxAttempts);
+      const closed = [];
+      for (const row of rows) {
+        const claimed = this.claim(row.id);
+        if (!claimed) continue;
+        const failed = this.markFailed(row.id, `attempt limit reached (max ${maxAttempts})`);
+        if (failed) closed.push(failed);
+      }
+      return closed;
     },
 
     markMissed(id, error) {
@@ -1184,6 +1218,7 @@ function createScheduledRunQueries(db) {
 }
 
 module.exports = {
+  readIntConfig,
   createProfileQueries,
   createProxyQueries,
   createCookieQueries,

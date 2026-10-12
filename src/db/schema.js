@@ -339,6 +339,7 @@ function migrateTables(db) {
   // --- Destructive migration for scheduler (1.6.0): runs -> template, run_tasks -> queued, schedules/scheduled_runs ---
   ensureSchedulerSchema(db);
   ensureProxyCheckParallelDefault(db);
+  ensureDefaultCreationLimitsDefaults(db);
 }
 
 function hasStatusInCheck(sql, status) {
@@ -376,6 +377,7 @@ function ensureSchedulerSchema(db) {
   if (!needsSchedulerMigration(db)) {
     ensureSchedulerIndexes(db);
     ensureGlobalParallelLimitDefault(db);
+    ensureDefaultCreationLimitsDefaults(db);
     return;
   }
 
@@ -451,6 +453,7 @@ function ensureSchedulerSchema(db) {
   }
 
   ensureGlobalParallelLimitDefault(db);
+  ensureDefaultCreationLimitsDefaults(db);
 
   try { require('../logger').logger.info({ backupPath: backupPath || 'memory' }, 'Scheduler destructive migration completed'); } catch (_e) { /* ignore */ }
 }
@@ -572,6 +575,23 @@ function ensureProxyCheckParallelDefault(db) {
     const row = db.prepare("SELECT value FROM system_config WHERE key='proxy_check_parallel'").get();
     if (!row) {
       db.prepare("INSERT OR IGNORE INTO system_config (key, value) VALUES ('proxy_check_parallel','5')").run();
+    }
+  } catch (_e) { /* ignore */ }
+}
+
+// Дефолты создания новых сущностей (ТЗ-6): применяются только к новым run/schedule/ретраям.
+function ensureDefaultCreationLimitsDefaults(db) {
+  const defaults = [
+    ['default_run_parallel_limit', '2'],
+    ['default_schedule_parallel_limit', '2'],
+    ['default_schedule_max_attempts', '3'],
+  ];
+  try {
+    for (const [key, value] of defaults) {
+      const row = db.prepare('SELECT value FROM system_config WHERE key = ?').get(key);
+      if (!row) {
+        db.prepare('INSERT OR IGNORE INTO system_config (key, value) VALUES (?, ?)').run(key, value);
+      }
     }
   } catch (_e) { /* ignore */ }
 }
