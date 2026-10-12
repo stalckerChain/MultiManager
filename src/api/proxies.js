@@ -1,9 +1,65 @@
 const express = require('express');
-const { getDatabase, createProxyQueries, createProfileQueries } = require('../db');
+const { v4: uuidv4 } = require('uuid');
+const { getDatabase, createProxyQueries, createProfileQueries, createSystemConfigQueries } = require('../db');
 const { parseProxy, parseProxyList, checkProxy, rotateProxy, getTimezoneByIp, normalizeHost } = require('../proxy');
-const { validate, proxyCreateSchema, proxyUpdateSchema, proxyImportSchema, distributePreviewSchema, distributeSchema } = require('./validate');
+const { validate, proxyCreateSchema, proxyUpdateSchema, proxyImportSchema, distributePreviewSchema, distributePreviewStatusSchema, distributePreviewStopSchema, distributeSchema } = require('./validate');
 const { notFound, conflict, badRequest, badGateway, serverError } = require('./errors');
 const { asyncHandler } = require('./errors');
+const { logger } = require('../logger');
+
+const PREVIEW_PER_PROXY_TIMEOUT_MS = 10000;
+const PREVIEW_BUDGET_HEADROOM_MS = 60000;
+const PREVIEW_PARALLEL_DEFAULT = 5;
+
+// Операции preview живут в памяти процесса: после перезапуска Core они сбрасываются,
+// восстановление из журнала не выполняется (как в account-setup).
+const previewOperations = new Map();
+
+function previewTimeBudgetMs(total, parallel) {
+  return Math.ceil((total * PREVIEW_PER_PROXY_TIMEOUT_MS) / parallel) + PREVIEW_BUDGET_HEADROOM_MS;
+}
+
+function readProxyCheckParallel(db) {
+  const cfg = createSystemConfigQueries(db);
+  const value = parseInt(cfg.get('proxy_check_parallel'), 10);
+  if (!Number.isInteger(value) || value < 1 || value > 10) return PREVIEW_PARALLEL_DEFAULT;
+  return value;
+}
+
+function publicPreviewOperation(operation) {
+  return {
+    id: operation.id,
+    mode: operation.mode,
+    status: operation.status,
+    stage: operation.stage,
+    checked_count: operation.checked_count,
+    working_count: operation.working_count,
+    failed_count: operation.failed_count,
+    profiles_count: operation.profiles_count,
+    working_proxy_ids: [...operation.working_proxy_ids],
+    time_budget_ms: operation.time_budget_ms,
+    truncated: operation.truncated,
+    created_at: operation.created_at,
+    completed_at: operation.completed_at,
+    error: operation.error,
+  };
+}
+
+function finalizePreviewOperation(operation, timer) {
+  clearTimeout(timer);
+  if (operation.status === 'running') {
+    operation.status = operation.stop_requested ? 'stopped' : 'completed';
+  }
+  // stage всегда согласован с финальным status: после stop — 'stopped',
+  // при исчерпании бюджета — 'completed'.
+  operation.stage = operation.status;
+  operation.pool_active = false;
+  operation.completed_at = new Date().toISOString();
+  logger.info(
+    { operationId: operation.id, mode: operation.mode, checked: operation.checked_count, working: operation.working_count, failed: operation.failed_count, truncated: operation.truncated },
+    'Proxy preview finished'
+  );
+}
 
 async function performProxyCheck(proxy) {
   if (proxy.proxy_rotation_url) {
@@ -25,16 +81,19 @@ async function performProxyCheck(proxy) {
   });
 }
 
-async function persistProxyCheckResult(proxy, result, queries, db) {
+async function persistProxyCheckResult(proxy, result, queries, db, options = {}) {
+  const withTimezone = options.withTimezone !== false;
   if (result.ok) {
     queries.updateLastIp(proxy.id, result.ip);
     queries.updateActive(proxy.id, true);
     if (result.detectedType && result.detectedType !== proxy.type) {
       db.prepare('UPDATE proxies SET type = ? WHERE id = ?').run(result.detectedType, proxy.id);
     }
-    const tzResult = await getTimezoneByIp(result.ip);
-    if (tzResult.ok) {
-      queries.updateLocation(proxy.id, tzResult.location || null);
+    if (withTimezone) {
+      const tzResult = await getTimezoneByIp(result.ip);
+      if (tzResult.ok) {
+        queries.updateLocation(proxy.id, tzResult.location || null);
+      }
     }
   } else {
     queries.updateActive(proxy.id, false);
@@ -52,45 +111,135 @@ function getSourceProxyRows(ids, proxyQueries) {
   return ids.map(id => proxyQueries.getById(id)).filter(Boolean);
 }
 
-const router = express.Router();
+function runPreviewPool(operation, rows, queries, db) {
+  const workerCount = Math.min(operation.parallel, rows.length);
+  let nextIndex = 0;
+  let finalized = false;
+  const timer = setTimeout(() => {
+    operation.budget_exhausted = true;
+    operation.truncated = true;
+  }, operation.time_budget_ms);
 
-router.post('/distribute/preview', validate(distributePreviewSchema), asyncHandler(async (req, res) => {
+  const finalize = () => {
+    if (finalized) return;
+    finalized = true;
+    finalizePreviewOperation(operation, timer);
+  };
+
+  const takeNext = () => {
+    if (operation.stop_requested || operation.budget_exhausted || nextIndex >= rows.length) return null;
+    return rows[nextIndex++];
+  };
+
+  const worker = async () => {
+    for (;;) {
+      const proxy = takeNext();
+      if (!proxy) return;
+      operation.stage = 'checking';
+      try {
+        const result = await performProxyCheck(proxy);
+        if (result.ok) {
+          // timezone в preview намеренно пропускается: экономия до 5 с на каждый
+          // рабочий прокси. location обновляется при одиночной проверке /:id/check.
+          await persistProxyCheckResult(proxy, result, queries, db, { withTimezone: false });
+          operation.working_proxy_ids.push(proxy.id);
+          operation.working_count++;
+        } else {
+          queries.updateActive(proxy.id, false);
+          operation.failed_count++;
+        }
+      } catch (err) {
+        // Ошибка ротации — это неудачная проверка: прокси помечается нерабочим,
+        // как и при ошибке соединения (result.ok === false).
+        if (err && err.isRotationError) {
+          queries.updateActive(proxy.id, false);
+        }
+        operation.failed_count++;
+      }
+      operation.checked_count++;
+    }
+  };
+
+  const workers = [];
+  for (let i = 0; i < workerCount; i++) workers.push(worker());
+  Promise.all(workers).then(finalize);
+}
+
+function startPreviewOperation(mode, id) {
   const db = getDatabase();
   const queries = createProxyQueries(db);
-  const { mode } = req.body;
-
   const sourceRows = getSourceProxyRows(getSourceProxyIds(mode, queries), queries);
+  const parallel = readProxyCheckParallel(db);
 
-  const workingProxyIds = [];
-  let checkedCount = 0;
-  let failedCount = 0;
+  const operation = {
+    id: id || uuidv4(),
+    mode,
+    status: 'running',
+    stage: 'queued',
+    checked_count: 0,
+    working_count: 0,
+    failed_count: 0,
+    profiles_count: createProfileQueries(db).getAll().length,
+    working_proxy_ids: [],
+    truncated: false,
+    stop_requested: false,
+    budget_exhausted: false,
+    // Внутренний флаг: воркеры ещё могут писать в БД (дренаж после stop).
+    // Не входит в публичный статус. Пока true — новый preview запрещён.
+    pool_active: true,
+    parallel,
+    time_budget_ms: previewTimeBudgetMs(sourceRows.length, parallel),
+    created_at: new Date().toISOString(),
+    completed_at: null,
+    error: null,
+  };
+  previewOperations.set(operation.id, operation);
+  // Пул стартует после отправки 202: в стартовом ответе stage остаётся 'queued'.
+  setImmediate(() => runPreviewPool(operation, sourceRows, queries, db));
+  return operation;
+}
 
-  for (const proxy of sourceRows) {
-    checkedCount++;
-    try {
-      const result = await performProxyCheck(proxy);
-      await persistProxyCheckResult(proxy, result, queries, db);
-      if (result.ok) {
-        workingProxyIds.push(proxy.id);
-      } else {
-        failedCount++;
-      }
-    } catch (err) {
-      failedCount++;
-    }
+const router = express.Router();
+
+router.post('/distribute/preview', validate(distributePreviewSchema), (req, res) => {
+  const { mode, id } = req.body;
+
+  // Идемпотентность по id: повторный POST с тем же id возвращает текущую операцию.
+  if (id && previewOperations.has(id)) {
+    return res.status(202).json(publicPreviewOperation(previewOperations.get(id)));
   }
 
-  const profiles = createProfileQueries(db).getAll();
+  const running = [...previewOperations.values()].find(op => op.pool_active);
+  if (running) {
+    const err = conflict('Проверка прокси уже выполняется');
+    err.code = 'ALREADY_RUNNING';
+    err.details = { operation_id: running.id };
+    throw err;
+  }
 
-  res.json({
-    mode,
-    profiles_count: profiles.length,
-    checked_count: checkedCount,
-    working_count: workingProxyIds.length,
-    failed_count: failedCount,
-    working_proxy_ids: workingProxyIds,
-  });
-}));
+  const operation = startPreviewOperation(mode, id);
+  res.status(202).json(publicPreviewOperation(operation));
+});
+
+router.get('/distribute/preview', validate(distributePreviewStatusSchema), (_req, res) => {
+  res.json([...previewOperations.values()].map(publicPreviewOperation));
+});
+
+router.get('/distribute/preview/:id', validate(distributePreviewStatusSchema), (req, res) => {
+  const operation = previewOperations.get(req.params.id);
+  if (!operation) throw notFound('Операция проверки прокси');
+  res.json(publicPreviewOperation(operation));
+});
+
+router.post('/distribute/preview/:id/stop', validate(distributePreviewStopSchema), (req, res) => {
+  const operation = previewOperations.get(req.params.id);
+  if (!operation) throw notFound('Операция проверки прокси');
+  if (operation.status !== 'running') throw conflict('Операция уже завершена');
+  operation.stop_requested = true;
+  operation.status = 'stopped';
+  operation.stage = 'stop_requested';
+  res.json(publicPreviewOperation(operation));
+});
 
 router.post('/distribute', validate(distributeSchema), asyncHandler(async (req, res) => {
   const db = getDatabase();
@@ -286,3 +435,8 @@ router.get('/:id/timezone', asyncHandler(async (req, res) => {
 }));
 
 module.exports = router;
+module.exports.publicPreviewOperation = publicPreviewOperation;
+module.exports.previewTimeBudgetMs = previewTimeBudgetMs;
+module.exports.startPreviewOperation = startPreviewOperation;
+module.exports.getPreviewOperations = () => previewOperations;
+module.exports.clearPreviewOperations = () => previewOperations.clear();

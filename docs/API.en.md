@@ -383,42 +383,123 @@ Check proxy (with auto-rotation if configured).
 
 ### POST /api/proxies/distribute/preview
 
-Pre-check proxies before distribution. Sequentially checks the source set of the selected
-mode (with rotation when configured) and returns the results **without** changing profile
-assignments. Does not return proxy username/password.
+Pre-check proxies before distribution. Starts a **background operation** and returns
+`202` immediately — the HTTP request no longer waits for the checks. Progress and
+results are obtained by polling the status (`GET`) and, if needed, stopping it
+(`POST .../stop`). Profile assignments are not changed. Proxy username/password are
+not returned.
 
 **Request Body:**
 ```json
 {
-  "mode": "used"
+  "mode": "used",
+  "id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77"
 }
 ```
 
-**Parameters:** `mode` — `used` (unique proxies assigned to at least one profile) or
-`all` (all proxies from the table, regardless of `is_active`).
+**Parameters:**
+- `mode` — `used` (unique proxies assigned to at least one profile) or `all` (all
+  proxies from the table, regardless of `is_active`);
+- `id` — optional operation UUID. A repeated POST with the same `id` returns `202`
+  with the current operation (idempotent). Without `id` an identifier is generated.
 
-**Response (200):**
+Checks run in a worker pool of width `proxy_check_parallel` (`system_config`, 1..10,
+default 5; configurable in Settings → Automation). The candidate source is snapshotted
+at start. Only **one** active preview operation is allowed per process: a repeated POST
+while one is running returns `409 ALREADY_RUNNING`. An operation stays active until its
+workers finish: after `stop` the `stopped` status appears immediately, but workers
+still finish in-flight checks (up to 10 s) — a new POST in that window also returns
+`409`.
+
+**Response (202):**
 ```json
 {
+  "id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77",
   "mode": "used",
+  "status": "running",
+  "stage": "queued",
+  "checked_count": 0,
+  "working_count": 0,
+  "failed_count": 0,
   "profiles_count": 10,
-  "checked_count": 5,
-  "working_count": 4,
-  "failed_count": 1,
-  "working_proxy_ids": [1, 2, 3, 4]
+  "working_proxy_ids": [],
+  "time_budget_ms": 68000,
+  "truncated": false,
+  "created_at": "2026-01-01T00:00:00.000Z",
+  "completed_at": null,
+  "error": null
 }
 ```
 
+**Status fields:**
+- `status` — `running` | `completed` | `failed` | `stopped`;
+- `stage` — `queued` | `checking` | `stop_requested` | `completed` | `stopped` | `failed`;
+- `checked_count` — number of checked proxies; `working_count` / `failed_count` —
+  working and failed (`checked = working + failed`);
 - `profiles_count` — total number of profiles (target group);
-- `checked_count` — number of checked proxies;
-- `working_count` / `failed_count` — working and failed proxies;
-- `working_proxy_ids` — numeric IDs of working proxies, passed to the second phase.
+- `working_proxy_ids` — numeric IDs of working proxies (returned incrementally and in
+  the final result);
+- `time_budget_ms` — total operation budget: `ceil(N × 10000 / parallel) + 60000`,
+  where N is the number of snapshot candidates;
+- `truncated` — `true` when the budget was exhausted and the result is partial (status
+  is still `completed`);
+- `created_at` / `completed_at` — ISO start and completion times.
+
+**Response (400):** invalid `mode` or `id`.
+
+**Response (409):** an active operation already exists:
+```json
+{
+  "error": "Проверка прокси уже выполняется",
+  "code": "ALREADY_RUNNING",
+  "details": { "operation_id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77" }
+}
+```
 
 Each proxy is checked the same way as `POST /api/proxies/:id/check` (rotation → wait →
-check); technical fields (`is_active`, `last_ip`, location) are updated. An error on one
-proxy does not stop the rest — such proxy is treated as failed.
+check); per-proxy 10 s timeouts are unchanged. An error on one proxy (including a
+rotation error) does not stop the rest — such proxy is treated as failed. Timezone
+lookup is intentionally skipped in preview: `is_active` and `last_ip` are updated,
+`location` is updated by the single check `POST /api/proxies/:id/check`. Proxy
+credentials are neither returned nor logged.
 
-**Response (400):** invalid `mode`.
+---
+
+### GET /api/proxies/distribute/preview
+
+List of the process's check operations (active and finished).
+
+**Response (200):** array of operation objects (fields as in `POST` above).
+
+Operations live in the Core process memory: they are reset on Core restart and are not
+recovered from a journal.
+
+---
+
+### GET /api/proxies/distribute/preview/:id
+
+Status of a check operation. `working_proxy_ids` is returned incrementally during the
+run and finally on completion.
+
+**Response (200):** operation object.
+
+**Response (404):** operation not found (including after a Core restart).
+
+---
+
+### POST /api/proxies/distribute/preview/:id/stop
+
+Stop the operation. Workers stop taking new proxies, an in-flight check is not aborted
+(it waits for its own timeout). The operation status becomes `stopped` immediately with
+stage `stop_requested`; when the drain finishes, `completed_at` is set and the final
+stage becomes `stopped`. `working_proxy_ids` holds the partial list, which can be used
+with `POST /distribute`.
+
+**Response (200):** operation with `status: "stopped"`.
+
+**Response (404):** operation not found.
+
+**Response (409):** the operation is already finished.
 
 ---
 
@@ -1435,24 +1516,33 @@ If paths are not configured in the database, default values are used:
   "stAuto0Path": "C:\\Automation",
   "pythonPath": "C:\\Python\\python.exe",
   "parallelLimit": 2,
+  "proxyCheckParallel": 5,
   "availableProjects": ["example_project", "another_project", ...]
 }
 ```
+
+`proxyCheckParallel` — worker pool width for `POST /api/proxies/distribute/preview`
+(`system_config.proxy_check_parallel`, 1..10, default 5). Applies to the next check
+operation; does not change a running one. An invalid value in the config falls back
+to the default.
 
 ---
 
 ### PUT /api/settings/automation
 
-Update automation settings. If paths are not provided, default values are used (`~/AI/stAuto0` and `~/AI/stAuto0/venv/Scripts/python.exe`).
+Update automation settings (paths, parallelLimit, proxy_check_parallel). If paths are not provided, default values are used (`~/AI/stAuto0` and `~/AI/stAuto0/venv/Scripts/python.exe`).
 
 **Request Body:**
 ```json
 {
   "stAuto0Path": "/path/to/automation",
   "pythonPath": "/path/to/python",
-  "parallelLimit": 3
+  "parallelLimit": 3,
+  "proxy_check_parallel": 5
 }
 ```
+
+**Response (400):** `proxy_check_parallel` outside 1..10 — the value is not saved.
 
 **Response (200):**
 ```json

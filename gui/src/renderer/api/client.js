@@ -35,6 +35,8 @@ client.interceptors.response.use(
     const err = new Error(message);
     err.code = code;
     err.status = status;
+    const operationId = error.response?.data?.details?.operation_id;
+    if (operationId) err.operationId = operationId;
     return Promise.reject(err);
   }
 );

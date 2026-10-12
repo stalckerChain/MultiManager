@@ -53,6 +53,11 @@ router.get('/automation', (req, res) => {
   }
   const globalParallelLimit = parallelLimit;
 
+  let proxyCheckParallel = parseInt(configQueries.get('proxy_check_parallel'), 10);
+  if (!Number.isInteger(proxyCheckParallel) || proxyCheckParallel < 1 || proxyCheckParallel > 10) {
+    proxyCheckParallel = 5;
+  }
+
   let availableProjects = [];
   if (stAuto0Path) {
     const projectsDir = path.join(stAuto0Path, 'projects');
@@ -67,11 +72,11 @@ router.get('/automation', (req, res) => {
     }
   }
 
-  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, availableProjects });
+  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, availableProjects });
 });
 
 router.put('/automation', (req, res) => {
-  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit } = req.body;
+  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel } = req.body;
   // support both naming conventions
   if (global_parallel_limit === undefined && parallelLimit !== undefined) global_parallel_limit = parallelLimit;
 
@@ -108,6 +113,14 @@ router.put('/automation', (req, res) => {
       const fn = notifyQueueConfigChanged || processQueue;
       if (typeof fn === 'function') fn();
     } catch (_e) { /* ignore */ }
+  }
+
+  if (proxy_check_parallel !== undefined) {
+    const n = parseInt(proxy_check_parallel, 10);
+    if (!Number.isInteger(n) || n < 1 || n > 10) {
+      return res.status(400).json({ error: 'proxy_check_parallel must be integer 1..10' });
+    }
+    configQueries.set('proxy_check_parallel', String(n));
   }
 
   logger.info({ stAuto0Path, pythonPath, parallelLimit: newLimit }, 'Настройки автоматизации сохранены');

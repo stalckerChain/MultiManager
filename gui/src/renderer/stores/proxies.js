@@ -47,8 +47,19 @@ export const useProxiesStore = defineStore('proxies', () => {
     return data;
   }
 
-  async function previewDistribution(mode) {
-    const { data } = await client.post('/api/proxies/distribute/preview', { mode });
+  async function previewProxies(mode, id) {
+    const body = id ? { mode, id } : { mode };
+    const { data } = await client.post('/api/proxies/distribute/preview', body);
+    return data;
+  }
+
+  async function getPreview(id) {
+    const { data } = await client.get(`/api/proxies/distribute/preview/${id}`);
+    return data;
+  }
+
+  async function stopPreview(id) {
+    const { data } = await client.post(`/api/proxies/distribute/preview/${id}/stop`);
     return data;
   }
 
@@ -69,7 +80,9 @@ export const useProxiesStore = defineStore('proxies', () => {
     update,
     remove,
     check,
-    previewDistribution,
+    previewProxies,
+    getPreview,
+    stopPreview,
     distributeProxies,
   };
 });

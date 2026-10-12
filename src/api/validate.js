@@ -160,7 +160,12 @@ const proxyImportSchema = z.object({
 
 const distributePreviewSchema = z.object({
   mode: z.enum(['used', 'all']),
+  id: z.string().uuid('id должен быть UUID').optional(),
 });
+
+// GET-статус и stop не имеют тела: схемы фиксируют пустой контракт запроса.
+const distributePreviewStatusSchema = z.object({});
+const distributePreviewStopSchema = z.object({});
 
 const distributeSchema = z.object({
   mode: z.enum(['used', 'all']),
@@ -208,6 +213,8 @@ module.exports = {
   proxyUpdateSchema,
   proxyImportSchema,
   distributePreviewSchema,
+  distributePreviewStatusSchema,
+  distributePreviewStopSchema,
   distributeSchema,
   browserTypeSchema,
   projectUpdateSchema,

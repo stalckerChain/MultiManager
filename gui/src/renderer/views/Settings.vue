@@ -60,6 +60,9 @@
         <a-form-item :label="t('settings.parallelLimit')" :help="t('settings.parallelLimitHelp')">
           <a-input-number v-model:value="automation.parallelLimit" :min="1" :max="20" class="w-full" />
         </a-form-item>
+        <a-form-item :label="t('settings.proxyCheckParallel')" :help="t('settings.proxyCheckParallelHelp')">
+          <a-input-number v-model:value="automation.proxyCheckParallel" :min="1" :max="10" class="w-full" />
+        </a-form-item>
         <a-form-item v-if="automation.availableProjects && automation.availableProjects.length > 0" :label="t('settings.availableProjects')">
           <div class="flex flex-wrap gap-1 mb-2">
             <a-tag v-for="proj in automation.availableProjects" :key="proj">{{ proj }}</a-tag>
@@ -123,6 +126,7 @@ const automation = ref({
   stAuto0Path: '',
   pythonPath: '',
   parallelLimit: 2,
+  proxyCheckParallel: 5,
   availableProjects: [],
 });
 const savingAutomation = ref(false);
@@ -186,6 +190,7 @@ async function saveAutomationSettings() {
       stAuto0Path: automation.value.stAuto0Path,
       pythonPath: automation.value.pythonPath,
       parallelLimit: automation.value.parallelLimit,
+      proxy_check_parallel: automation.value.proxyCheckParallel,
     });
     message.success(t('settings.automationSaved'));
   } catch (err) {

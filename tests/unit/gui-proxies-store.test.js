@@ -114,30 +114,56 @@ describe('proxies store', () => {
     expect(store.loading).toBe(false);
   });
 
-  it('previewDistribution вызывает preview endpoint с mode', async () => {
+  it('previewProxies вызывает POST preview с mode и возвращает операцию', async () => {
     client.post.mockResolvedValue({
       data: {
+        id: 'op-1',
         mode: 'used',
+        status: 'running',
+        stage: 'queued',
+        checked_count: 0,
+        working_count: 0,
+        failed_count: 0,
         profiles_count: 3,
-        checked_count: 2,
-        working_count: 1,
-        failed_count: 1,
-        working_proxy_ids: [5],
+        working_proxy_ids: [],
+        time_budget_ms: 68000,
+        truncated: false,
       },
     });
     const store = useProxiesStore();
-    const result = await store.previewDistribution('used');
+    const result = await store.previewProxies('used');
     expect(client.post).toHaveBeenCalledWith('/api/proxies/distribute/preview', { mode: 'used' });
-    expect(result.working_count).toBe(1);
-    expect(result.working_proxy_ids).toEqual([5]);
+    expect(result.id).toBe('op-1');
+    expect(result.status).toBe('running');
   });
 
-  it('previewDistribution передаёт mode "all"', async () => {
-    client.post.mockResolvedValue({ data: { mode: 'all', working_count: 0, working_proxy_ids: [] } });
+  it('previewProxies передаёт id для идемпотентного повтора', async () => {
+    client.post.mockResolvedValue({ data: { id: 'op-1', status: 'running' } });
     const store = useProxiesStore();
-    const result = await store.previewDistribution('all');
-    expect(client.post).toHaveBeenCalledWith('/api/proxies/distribute/preview', { mode: 'all' });
-    expect(result.mode).toBe('all');
+    await store.previewProxies('all', 'op-1');
+    expect(client.post).toHaveBeenCalledWith('/api/proxies/distribute/preview', { mode: 'all', id: 'op-1' });
+  });
+
+  it('getPreview запрашивает статус операции', async () => {
+    client.get.mockResolvedValue({ data: { id: 'op-1', status: 'completed', working_count: 2 } });
+    const store = useProxiesStore();
+    const result = await store.getPreview('op-1');
+    expect(client.get).toHaveBeenCalledWith('/api/proxies/distribute/preview/op-1');
+    expect(result.status).toBe('completed');
+  });
+
+  it('stopPreview отправляет запрос остановки', async () => {
+    client.post.mockResolvedValue({ data: { id: 'op-1', status: 'stopped' } });
+    const store = useProxiesStore();
+    const result = await store.stopPreview('op-1');
+    expect(client.post).toHaveBeenCalledWith('/api/proxies/distribute/preview/op-1/stop');
+    expect(result.status).toBe('stopped');
+  });
+
+  it('previewProxies пробрасывает ошибку', async () => {
+    client.post.mockRejectedValue(new Error('preview failed'));
+    const store = useProxiesStore();
+    await expect(store.previewProxies('used')).rejects.toThrow('preview failed');
   });
 
   it('distributeProxies вызывает distribute endpoint с mode и ID', async () => {
@@ -152,10 +178,10 @@ describe('proxies store', () => {
     expect(result.used_proxies).toBe(2);
   });
 
-  it('previewDistribution пробрасывает ошибку', async () => {
+  it('previewProxies пробрасывает ошибку', async () => {
     client.post.mockRejectedValue(new Error('preview failed'));
     const store = useProxiesStore();
-    await expect(store.previewDistribution('used')).rejects.toThrow('preview failed');
+    await expect(store.previewProxies('used')).rejects.toThrow('preview failed');
   });
 
   it('distributeProxies пробрасывает ошибку', async () => {

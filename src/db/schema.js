@@ -321,6 +321,7 @@ function migrateTables(db) {
 
   // --- Destructive migration for scheduler (1.6.0): runs -> template, run_tasks -> queued, schedules/scheduled_runs ---
   ensureSchedulerSchema(db);
+  ensureProxyCheckParallelDefault(db);
 }
 
 function hasStatusInCheck(sql, status) {
@@ -545,6 +546,15 @@ function ensureGlobalParallelLimitDefault(db) {
     const row = db.prepare("SELECT value FROM system_config WHERE key='global_parallel_limit'").get();
     if (!row) {
       db.prepare("INSERT OR IGNORE INTO system_config (key, value) VALUES ('global_parallel_limit','2')").run();
+    }
+  } catch (_e) { /* ignore */ }
+}
+
+function ensureProxyCheckParallelDefault(db) {
+  try {
+    const row = db.prepare("SELECT value FROM system_config WHERE key='proxy_check_parallel'").get();
+    if (!row) {
+      db.prepare("INSERT OR IGNORE INTO system_config (key, value) VALUES ('proxy_check_parallel','5')").run();
     }
   } catch (_e) { /* ignore */ }
 }

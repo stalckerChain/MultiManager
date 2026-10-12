@@ -373,40 +373,107 @@ Authorization: Bearer <token>
 
 ### POST /api/proxies/distribute/preview
 
-在分配前对代理进行预检查。按顺序检查所选模式的来源集（如配置了轮换则自动轮换），
-返回结果，**不**修改配置文件的分配。不返回代理的用户名/密码。
+在分配前对代理进行预检查。启动**后台操作**并立即返回 `202` — HTTP 请求不再等待检查完成。
+进度和结果通过轮询状态（`GET`）获取，必要时可停止操作（`POST .../stop`）。不修改配置文件
+的分配。不返回代理的用户名/密码。
 
 **请求体：**
 ```json
 {
-  "mode": "used"
+  "mode": "used",
+  "id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77"
 }
 ```
 
-**参数：** `mode` — `used`（至少分配给一个配置文件的唯一代理）或 `all`（表中的所有代理，与 `is_active` 无关）。
+**参数：**
+- `mode` — `used`（至少分配给一个配置文件的唯一代理）或 `all`（表中的所有代理，与 `is_active` 无关）；
+- `id` — 可选的操作 UUID。使用相同 `id` 重复 POST 返回 `202` 及当前操作（幂等）。不带 `id` 时自动生成标识符。
 
-**响应 (200)：**
+检查在宽度为 `proxy_check_parallel` 的工作池中执行（`system_config`，1..10，默认 5；
+在 Settings → Automation 中配置）。候选来源在启动时快照。每个进程只允许**一个**活动的
+preview 操作：已有活动操作时重复 POST 返回 `409 ALREADY_RUNNING`。操作在其工作线程结束
+前保持活动：`stop` 后 `stopped` 状态立即出现，但工作线程仍会完成进行中的检查（最长 10 秒）—
+该窗口内的新 POST 同样返回 `409`。
+
+**响应 (202)：**
 ```json
 {
+  "id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77",
   "mode": "used",
+  "status": "running",
+  "stage": "queued",
+  "checked_count": 0,
+  "working_count": 0,
+  "failed_count": 0,
   "profiles_count": 10,
-  "checked_count": 5,
-  "working_count": 4,
-  "failed_count": 1,
-  "working_proxy_ids": [1, 2, 3, 4]
+  "working_proxy_ids": [],
+  "time_budget_ms": 68000,
+  "truncated": false,
+  "created_at": "2026-01-01T00:00:00.000Z",
+  "completed_at": null,
+  "error": null
 }
 ```
 
+**状态字段：**
+- `status` — `running` | `completed` | `failed` | `stopped`；
+- `stage` — `queued` | `checking` | `stop_requested` | `completed` | `stopped` | `failed`；
+- `checked_count` — 已检查的代理数量；`working_count` / `failed_count` — 可用和不可用（`checked = working + failed`）；
 - `profiles_count` — 配置文件总数（目标组）；
-- `checked_count` — 已检查的代理数量；
-- `working_count` / `failed_count` — 可用和不可用代理；
-- `working_proxy_ids` — 可用代理的数字 ID，传递给第二阶段。
+- `working_proxy_ids` — 可用代理的数字 ID（过程中增量返回，最终返回完整列表）；
+- `time_budget_ms` — 操作的总预算：`ceil(N × 10000 / parallel) + 60000`，其中 N 为快照候选数；
+- `truncated` — 预算耗尽且结果为部分时为 `true`（状态仍为 `completed`）；
+- `created_at` / `completed_at` — ISO 格式的开始和完成时间。
 
-每个代理的检查方式与 `POST /api/proxies/:id/check` 相同（轮换 → 等待 → 检查），
-并更新技术字段（`is_active`、`last_ip`、location）。单个代理的错误不会中断其余
-处理，该代理被视为不可用。
+**响应 (400)：** `mode` 或 `id` 无效。
 
-**响应 (400)：** `mode` 无效。
+**响应 (409)：** 已存在活动操作：
+```json
+{
+  "error": "Проверка прокси уже выполняется",
+  "code": "ALREADY_RUNNING",
+  "details": { "operation_id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77" }
+}
+```
+
+每个代理的检查方式与 `POST /api/proxies/:id/check` 相同（轮换 → 等待 → 检查），单个代理
+10 秒超时保持不变。单个代理的错误（包括轮换错误）不会中断其余检查，该代理被视为不可用。
+preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`location` 由单独检查
+`POST /api/proxies/:id/check` 更新。代理凭据既不返回也不记录日志。
+
+---
+
+### GET /api/proxies/distribute/preview
+
+列出进程中的检查操作（活动的和已完成的）。
+
+**响应 (200)：** 操作对象数组（字段与上述 `POST` 相同）。
+
+操作存在于 Core 进程内存中：Core 重启后重置，不从日志恢复。
+
+---
+
+### GET /api/proxies/distribute/preview/:id
+
+检查操作的状态。`working_proxy_ids` 在过程中增量返回，完成时返回最终列表。
+
+**响应 (200)：** 操作对象。
+
+**响应 (404)：** 操作未找到（包括 Core 重启后）。
+
+---
+
+### POST /api/proxies/distribute/preview/:id/stop
+
+停止操作。工作线程停止获取新代理，进行中的检查不会强制中断（等待其自身超时）。
+操作状态立即变为 `stopped`，阶段为 `stop_requested`；排空完成后设置 `completed_at`，
+最终阶段变为 `stopped`。`working_proxy_ids` 为部分列表，可用于 `POST /distribute`。
+
+**响应 (200)：** 带 `status: "stopped"` 的操作。
+
+**响应 (404)：** 操作未找到。
+
+**响应 (409)：** 操作已完成。
 
 ---
 
@@ -1371,24 +1438,32 @@ Authorization: Bearer <token>
   "stAuto0Path": "C:\\Automation",
   "pythonPath": "C:\\Python\\python.exe",
   "parallelLimit": 2,
+  "proxyCheckParallel": 5,
   "availableProjects": ["example_project", "another_project", ...]
 }
 ```
+
+`proxyCheckParallel` — `POST /api/proxies/distribute/preview` 的工作池宽度
+（`system_config.proxy_check_parallel`，1..10，默认 5）。应用于下一次检查操作，
+不影响正在进行的检查。配置中的无效值回退到默认值。
 
 ---
 
 ### PUT /api/settings/automation
 
-更新自动化设置。如果未提供路径，将使用默认值（`~/AI/stAuto0` 和 `~/AI/stAuto0/venv/Scripts/python.exe`）。
+更新自动化设置（路径、parallelLimit、proxy_check_parallel）。如果未提供路径，将使用默认值（`~/AI/stAuto0` 和 `~/AI/stAuto0/venv/Scripts/python.exe`）。
 
 **请求体：**
 ```json
 {
   "stAuto0Path": "/path/to/automation",
   "pythonPath": "/path/to/python",
-  "parallelLimit": 3
+  "parallelLimit": 3,
+  "proxy_check_parallel": 5
 }
 ```
+
+**响应 (400)：** `proxy_check_parallel` 超出 1..10 — 值不会保存。
 
 **响应 (200)：**
 ```json

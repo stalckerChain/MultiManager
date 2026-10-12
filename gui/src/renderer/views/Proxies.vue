@@ -4,8 +4,8 @@
       <div class="flex items-center justify-between mb-4">
         <h1 class="text-xl font-bold">{{ t('proxies.title') }}</h1>
         <div class="flex items-center gap-2">
-          <a-button @click="handleDistributeUsed" :loading="distributionLoading">{{ t('proxies.distributeUsed') }}</a-button>
-          <a-button @click="handleDistributeAll" :loading="distributionLoading">{{ t('proxies.distributeAll') }}</a-button>
+          <a-button @click="handleDistributeUsed">{{ t('proxies.distributeUsed') }}</a-button>
+          <a-button @click="handleDistributeAll">{{ t('proxies.distributeAll') }}</a-button>
           <a-button type="primary" @click="showAddModal">{{ t('proxies.add') }}</a-button>
           <a-button @click="showImportModal">{{ t('proxies.bulkImport') }}</a-button>
           <a-button danger @click="deleteUnused">{{ t('proxies.deleteUnused') }}</a-button>
@@ -99,6 +99,8 @@
     <ProxyModal v-model:open="proxyModalOpen" :proxy="editingProxy" @save="onProxySaved" />
     <ProfileModal v-model:open="profileModalOpen" :profile="editingProfile" @save="handleSaveProfile" />
 
+    <ProxyPreviewModal v-model:open="previewModalOpen" :mode="distributionMode || 'used'" @finished="onPreviewFinished" />
+
     <ConfirmDeleteModal v-model:open="singleDeleteOpen" :title="t('proxies.deleteConfirmTitle')"
       :message="t('confirmDelete.warning')" :loading="singleDeleteLoading" @confirm="confirmSingleDelete" />
 
@@ -130,6 +132,7 @@ import { useAppStore } from '../stores/app.js';
 import { useTableScroll } from '../composables/useTableScroll.js';
 import ProxyModal from './ProxyModal.vue';
 import ProfileModal from './ProfileModal.vue';
+import ProxyPreviewModal from '../components/ProxyPreviewModal.vue';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal.vue';
 import { createPageSizeStore } from '../utils/page-size.js';
 
@@ -161,10 +164,10 @@ const bulkDeleteCount = ref(0);
 const bulkDeleteLoading = ref(false);
 
 const distributeOpen = ref(false);
-const distributionLoading = ref(false);
 const distributeConfirmLoading = ref(false);
 const distributionMode = ref(null);
 const distributionPreview = ref(null);
+const previewModalOpen = ref(false);
 
 const tableContainer = ref(null);
 const { scrollY } = useTableScroll(tableContainer);
@@ -364,31 +367,33 @@ const distributeMessage = computed(() => {
 });
 
 async function handleDistributeUsed() {
-  await startDistribution('used');
+  distributionMode.value = 'used';
+  distributionPreview.value = null;
+  previewModalOpen.value = true;
 }
 
 async function handleDistributeAll() {
-  await startDistribution('all');
+  distributionMode.value = 'all';
+  distributionPreview.value = null;
+  previewModalOpen.value = true;
 }
 
-async function startDistribution(mode) {
-  if (distributionLoading.value) return;
-  distributionLoading.value = true;
-  distributionPreview.value = null;
-  try {
-    const preview = await proxiesStore.previewDistribution(mode);
-    if (preview.working_count === 0) {
+// Preview теперь фоновая операция: модалка стартует её, опрашивает статус и
+// по завершении (в т.ч. после stop с частичным списком) возвращает результат сюда.
+function onPreviewFinished(operation) {
+  previewModalOpen.value = false;
+  distributionPreview.value = operation;
+  if (operation.working_count === 0) {
+    if (operation.status === 'failed') {
+      message.error(operation.error || t('proxies.distributePreviewError'));
+    } else {
       message.error(t('proxies.distributeNoWorking'));
-      return;
     }
-    distributionMode.value = mode;
-    distributionPreview.value = preview;
-    distributeOpen.value = true;
-  } catch (err) {
-    message.error(err.message || t('proxies.distributePreviewError'));
-  } finally {
-    distributionLoading.value = false;
+    distributionPreview.value = null;
+    distributionMode.value = null;
+    return;
   }
+  distributeOpen.value = true;
 }
 
 function cancelDistribution() {
