@@ -128,15 +128,6 @@ function buildRunFinishedText(run) {
   ].join('\n');
 }
 
-function buildTaskFailedText(task, profileName) {
-  return [
-    '❌ Задача провалена',
-    `Проект: ${task.project_name}`,
-    `Профиль: ${profileName || task.profile_id}`,
-    `Ошибка: ${truncate(task.error_message || 'детали недоступны', ERROR_MESSAGE_LIMIT)}`,
-  ].join('\n');
-}
-
 function buildSchedulerFailedText(scheduledRun, schedule) {
   return [
     '⚠️ Шедулер: запуск расписания не удался',
@@ -292,6 +283,25 @@ async function editStatusMessage(cfg, chatId, messageId, originalText) {
   }
 }
 
+// Двухшаговое подтверждение запуска: первый тап по «Запустить» (`trig`) или
+// «Run» (`startrun`) не выполняет действие, а заменяет ряд кнопок на
+// «✅ Подтвердить» (`ctrig:<id>` / `cstartrun:<id>`) + «❌ Отмена»
+// (`cancelconfirm`) — защита от случайного тапа на телефоне. Состояния на
+// сервере нет: колбэки подтверждения выполняют действие как обычные нажатия.
+// Клавиатура пересобирается из текущего состояния БД; если кнопки в ней уже
+// нет (стало неактуально), возвращает null.
+function buildConfirmKeyboard(callbackData) {
+  const status = buildStatusMessage();
+  const confirmRow = [
+    { text: '✅ Подтвердить', callback_data: `c${callbackData}` },
+    { text: '❌ Отмена', callback_data: 'cancelconfirm' },
+  ];
+  const keyboard = status.keyboard.map((row) => (
+    row.some((b) => b.callback_data === callbackData) ? confirmRow : row
+  ));
+  return keyboard.some((row) => row === confirmRow) ? keyboard : null;
+}
+
 async function callApi(token, method, payload) {
   const res = await fetch(`${API_BASE}${token}/${method}`, {
     method: 'POST',
@@ -357,6 +367,10 @@ async function handleScheduledRunUpdate(scheduledRun, cfg) {
 
 const TERMINAL_RUN_STATUSES = ['completed', 'partial', 'cancelled'];
 
+// Хендлер run_task_update: прогон даёт единственное уведомление — финиш по
+// терминальному статусу (провалы отдельных клеток не пушятся: на прогоне
+// из ~800 клеток это сотни сообщений; ошибки смотрятся в деталях прогона
+// и кнопке «Что упало»).
 async function handleRunTaskUpdate(event, cfg) {
   const runId = event.run_id;
   if (!runId) return;
@@ -367,19 +381,6 @@ async function handleRunTaskUpdate(event, cfg) {
     if (!notified.has(key)) {
       notified.add(key);
       await sendToAllowed(cfg, buildRunFinishedText(run));
-    }
-  }
-  const task = event.task;
-  if (task && task.status === 'failed') {
-    const key = `task:${task.id}:failed`;
-    if (!notified.has(key)) {
-      notified.add(key);
-      const taskRow = createRunTaskQueries(db).getByRunId(runId).find((t) => t.id === task.id) || task;
-      let profileName = taskRow.profile_name;
-      if (!profileName && taskRow.profile_id) {
-        profileName = createProfileQueries(db).getById(taskRow.profile_id)?.name;
-      }
-      await sendToAllowed(cfg, buildTaskFailedText(taskRow, profileName));
     }
   }
 }
@@ -430,16 +431,27 @@ async function handleCallbackQuery(cq, cfg) {
   const data = String(cq.data || '');
   const missedMatch = /^(exec|dismiss):([^:\s]+):([^:\s]+)$/.exec(data);
   const actionMatch = /^(trig|startrun|dup|retry|stoprun|rundetail|runfailed):([^:\s]+)$/.exec(data);
-  if (!missedMatch && !actionMatch) return;
-  const action = missedMatch ? missedMatch[1] : actionMatch[1];
-  const targetId = missedMatch ? missedMatch[2] : actionMatch[2];
+  const confirmMatch = /^(ctrig|cstartrun):([^:\s]+)$/.exec(data);
+  if (!missedMatch && !actionMatch && !confirmMatch && data !== 'cancelconfirm') return;
+  const action = missedMatch ? missedMatch[1]
+    : actionMatch ? actionMatch[1]
+    : confirmMatch ? confirmMatch[1]
+    : 'cancelconfirm';
+  const targetId = missedMatch ? missedMatch[2]
+    : actionMatch ? actionMatch[2]
+    : confirmMatch ? confirmMatch[2]
+    : null;
   const scheduledRunId = missedMatch ? missedMatch[3] : null;
 
   // editOriginal — правка исходного сообщения /status после действия;
-  // followUpText — ответ новым сообщением (детали / упавшие клетки).
+  // followUpText — ответ новым сообщением (детали / упавшие клетки);
+  // editKeyboard — правка только клавиатуры (подтверждение / его отмена).
   let resultText = '';
   let editOriginal = false;
   let followUpText = null;
+  let editKeyboard = null;
+  const messageId = cq.message?.message_id;
+  const original = cq.message?.text || '';
 
   try {
     if (action === 'exec') {
@@ -448,7 +460,17 @@ async function handleCallbackQuery(cq, cfg) {
     } else if (action === 'dismiss') {
       const result = schedulesApi.dismissMissedRun(db, targetId, scheduledRunId);
       resultText = result.ok ? '🚫 Слот отклонён' : `⚠️ Не отклонено: ${truncate(result.error, 150)}`;
-    } else if (action === 'trig') {
+    } else if (action === 'trig' || action === 'startrun') {
+      // Первый тап не выполняет действие: показываем двухшаговое
+      // подтверждение. Выполнение — по ctrig:/cstartrun:.
+      const keyboard = buildConfirmKeyboard(`${action}:${targetId}`);
+      if (!keyboard) {
+        resultText = '⚠️ Устарело — отправьте /status заново';
+      } else {
+        resultText = '☝️ Подтвердите запуск';
+        editKeyboard = keyboard;
+      }
+    } else if (action === 'ctrig') {
       const result = schedulesApi.triggerScheduleNow(db, targetId);
       if (result.ok) {
         resultText = '▶️ Запуск создан';
@@ -458,11 +480,21 @@ async function handleCallbackQuery(cq, cfg) {
         resultText = `⚠️ Не запущено: ${truncate(result.error, 150)}`;
       }
       editOriginal = true;
-    } else if (action === 'startrun') {
+    } else if (action === 'cstartrun') {
       const { launchRun } = require('../executor/launcher');
       await launchRun(targetId, { db });
       resultText = '▶️ Прогон запущен';
       editOriginal = true;
+    } else if (action === 'cancelconfirm') {
+      resultText = '🚫 Отменено';
+      // Пересборка исходного /status той же функцией, что пост-экшен
+      // обновление (ТЗ-9); при неизменившемся тексте правим только клавиатуру.
+      const status = buildStatusMessage();
+      if (status.text === original) {
+        editKeyboard = status.keyboard;
+      } else {
+        editOriginal = true;
+      }
     } else if (action === 'dup' || action === 'retry') {
       const mode = action === 'dup' ? 'duplicate' : 'retry';
       const result = require('../api/runs').cloneRun(targetId, mode, { db });
@@ -510,10 +542,20 @@ async function handleCallbackQuery(cq, cfg) {
     await sendMessage(cfg, chatId, followUpText);
   }
 
-  const messageId = cq.message?.message_id;
   if (!messageId) return;
-  const original = cq.message?.text || '';
-  if (missedMatch) {
+  if (editKeyboard) {
+    // Правка только клавиатуры: текст сообщения не менялся (двухшаговое
+    // подтверждение и его отмена).
+    try {
+      await callApi(cfg.token, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: messageId,
+        reply_markup: { inline_keyboard: editKeyboard },
+      });
+    } catch (err) {
+      logger.warn({ err: err.message }, 'telegram: editMessageReplyMarkup не удался');
+    }
+  } else if (missedMatch) {
     // Прежнее поведение missed-кнопок: итог добавляется к сообщению,
     // кнопки убираются.
     try {
@@ -653,6 +695,5 @@ module.exports = {
   truncate,
   buildMissedText,
   buildRunFinishedText,
-  buildTaskFailedText,
   buildSchedulerFailedText,
 };

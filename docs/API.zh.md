@@ -1530,16 +1530,16 @@ Telegram 设置更改无需重启 Core 即生效。
 
 **推送的事件：**
 
-| 事件 | 内容 |
-|------|------|
-| 错过的时段（`missed`） | 计划名称、本地时间格式的时段时间 + inline 按钮"执行 / 拒绝"。一个时段 — 一条消息。 |
-| 运行完成 | run 名称、状态（completed/partial/cancelled）、success/failed/total 计数。 |
-| 任务失败 | 项目、配置文件、`error_message`（截断至约 500 字符）。 |
-| 调度器失败 | 计划名称、时段、启动错误。 |
+|| 事件 | 内容 |
+||------|------|
+|| 错过的时段（`missed`） | 计划名称、本地时间格式的时段时间 + inline 按钮"执行 / 拒绝"。一个时段 — 一条消息。 |
+|| 运行完成 | run 名称、状态（completed/partial/cancelled）、success/failed/total 计数。每个 run 一条消息：单个任务失败不再推送（错误可在 run 详情中查看）。 |
+|| 调度器失败 | 计划名称、时段、启动错误。 |
 
 **按钮与 `callback_data`：**
 - `exec:<schedule_id>:<run_id>` — 执行与 `POST /api/schedules/:sid/runs/:rid/execute` 相同的操作；
-- `dismiss:<schedule_id>:<run_id>` — 与 `POST /api/schedules/:sid/runs/:rid/dismiss` 相同。
+- `dismiss:<schedule_id>:<run_id>` — 与 `POST /api/schedules/:sid/runs/:rid/dismiss` 相同；
+- `trig:<schedule_id>` / `startrun:<run_id>` — 首次点击请求确认：按钮行替换为 `ctrig:<schedule_id>` / `cstartrun:<run_id>` + `cancelconfirm`；确认后执行启动，取消恢复原始 `/status` 消息。
 
 按下按钮后按钮消失，结果追加到消息中。机密信息（令牌、密码、代理凭据）绝不会进入消息文本或日志。
 

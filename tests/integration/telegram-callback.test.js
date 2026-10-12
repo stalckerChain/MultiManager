@@ -255,9 +255,10 @@ describe('Telegram callback: missed → execute (integration)', () => {
     cleanup(scheduleId, runId);
   });
 
-  it('callback «Запустить» создаёт run из шаблона и запускает его', async () => {
+  it('callback «Запустить»: подтверждение создаёт run из шаблона и запускает его', async () => {
     const { scheduleId } = seed();
 
+    // 1) первый тап только просит подтверждение и ничего не запускает
     queueUpdates([{
       update_id: 1,
       callback_query: {
@@ -266,7 +267,24 @@ describe('Telegram callback: missed → execute (integration)', () => {
         message: { chat: { id: CHAT }, message_id: 50, text: '📊 Статус MultiManager' },
       },
     }]);
-    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
+    expect(runQ.getAll(1, 100).items.find((r) => r.name.startsWith('TgSched #'))).toBeUndefined();
+    expect(launchCalls).toHaveLength(0);
+    const markup = sentMessages.find((m) => m.method === 'editMessageReplyMarkup');
+    const confirmButtons = markup.payload.reply_markup.inline_keyboard.flat();
+    expect(confirmButtons.some((b) => b.callback_data === `ctrig:${scheduleId}`)).toBe(true);
+    expect(confirmButtons.some((b) => b.callback_data === 'cancelconfirm')).toBe(true);
+
+    // 2) подтверждение выполняет запуск
+    queueUpdates([{
+      update_id: 2,
+      callback_query: {
+        id: 'cb-int-ctrig',
+        data: `ctrig:${scheduleId}`,
+        message: { chat: { id: CHAT }, message_id: 50, text: '📊 Статус MultiManager' },
+      },
+    }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery' && m.payload.text.includes('Запуск создан')));
 
     const created = runQ.getAll(1, 100).items.find((r) => r.name.startsWith('TgSched #'));
     expect(created).toBeTruthy();
@@ -274,15 +292,13 @@ describe('Telegram callback: missed → execute (integration)', () => {
     expect(created.total_tasks).toBe(1);
     expect(launchCalls).toContain(created.id);
 
-    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
-    expect(answer.payload.text).toContain('Запуск создан');
-
     cleanup(scheduleId, created.id);
   });
 
-  it('callback Run стартует pending-прогон', async () => {
+  it('callback Run: подтверждение стартует pending-прогон', async () => {
     const run = runQ.create({ name: 'TgPending', status: 'pending' });
 
+    // 1) первый тап только просит подтверждение
     queueUpdates([{
       update_id: 1,
       callback_query: {
@@ -291,11 +307,23 @@ describe('Telegram callback: missed → execute (integration)', () => {
         message: { chat: { id: CHAT }, message_id: 51, text: '📊 Статус MultiManager' },
       },
     }]);
-    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
+    expect(launchCalls).toHaveLength(0);
+
+    // 2) подтверждение запускает прогон
+    queueUpdates([{
+      update_id: 2,
+      callback_query: {
+        id: 'cb-int-cstart',
+        data: `cstartrun:${run.id}`,
+        message: { chat: { id: CHAT }, message_id: 51, text: '📊 Статус MultiManager' },
+      },
+    }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery' && m.payload.text.includes('Прогон запущен')));
 
     expect(launchCalls).toContain(run.id);
-    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
-    expect(answer.payload.text).toContain('Прогон запущен');
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery' && m.payload.text.includes('Прогон запущен'));
+    expect(answer).toBeTruthy();
 
     cleanupRuns([run.id]);
   });

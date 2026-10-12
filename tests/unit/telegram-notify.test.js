@@ -182,17 +182,6 @@ describe('форматы сообщений (4 типа событий)', () => 
     expect(msg.payload.text).toContain('Успешно: 1, ошибок: 0, всего: 1');
   });
 
-  it('task failed: проект, профиль и error_message', async () => {
-    const { run, taskId } = seedRun(database, { runStatus: 'running', taskStatus: 'failed', errorMessage: 'connection refused' });
-    await telegram.notify({ type: 'run_task_update', run_id: run.id, task: { id: taskId, status: 'failed' } });
-
-    const msg = sentMessages.find((m) => m.method === 'sendMessage');
-    expect(msg.payload.text).toContain('Задача провалена');
-    expect(msg.payload.text).toContain('proj1');
-    expect(msg.payload.text).toContain('auto_001');
-    expect(msg.payload.text).toContain('connection refused');
-  });
-
   it('scheduler failed: расписание и last_error', async () => {
     const { scheduleId, missed } = seedSchedule(database);
     const failed = createScheduledRunQueries(database).getById(missed.id);
@@ -206,23 +195,56 @@ describe('форматы сообщений (4 типа событий)', () => 
     expect(msg.payload.text).toContain('launchRun failed: spawn error');
   });
 
-  it('error_message обрезается до ~500 символов', async () => {
+  it('scheduler failed: last_error обрезается до ~500 символов', async () => {
     const longError = 'x'.repeat(2000);
-    const { run, taskId } = seedRun(database, { runStatus: 'running', taskStatus: 'failed', errorMessage: longError });
-    await telegram.notify({ type: 'run_task_update', run_id: run.id, task: { id: taskId, status: 'failed' } });
+    const { missed } = seedSchedule(database);
+    const failed = createScheduledRunQueries(database).getById(missed.id);
+    failed.status = 'failed';
+    failed.last_error = longError;
+    await telegram.notify({ type: 'scheduled_run_update', scheduled_run: failed });
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage');
     expect(msg.payload.text).toContain('…');
     expect(msg.payload.text).not.toContain('x'.repeat(501));
   });
 
-  it('секреты (токен бота) не попадают в текст сообщения', async () => {
-    const { run, taskId } = seedRun(database, {
-      runStatus: 'running',
-      taskStatus: 'failed',
-      errorMessage: `auth failed for bot ${TOKEN} and password hunter2`,
-    });
+  it('упавшая задача не даёт сообщений', async () => {
+    const { run, taskId } = seedRun(database, { runStatus: 'running', taskStatus: 'failed', errorMessage: 'connection refused' });
     await telegram.notify({ type: 'run_task_update', run_id: run.id, task: { id: taskId, status: 'failed' } });
+
+    expect(sentMessages.filter((m) => m.method === 'sendMessage')).toHaveLength(0);
+  });
+
+  it('прогон с несколькими упавшими клетками: одно сообщение финиша, а не по числу клеток', async () => {
+    ensureProfileAndProject(database);
+    const runQ = createRunQueries(database);
+    const taskQ = createRunTaskQueries(database);
+    const run = runQ.create({ name: 'Run-many', status: 'running' });
+    const ids = taskQ.batchInsert(run.id, [
+      { project_name: 'proj1', profile_id: 'p1' },
+      { project_name: 'proj1', profile_id: 'p1' },
+    ]);
+    for (const id of ids) {
+      taskQ.updateStatus(id, 'failed', 1, null, null, 'boom');
+      runQ.incrementCompleted(run.id, false);
+    }
+    runQ.updateStatus(run.id, 'partial');
+    for (const id of ids) {
+      await telegram.notify({ type: 'run_task_update', run_id: run.id, task: { id, status: 'failed' } });
+    }
+
+    const sends = sentMessages.filter((m) => m.method === 'sendMessage');
+    expect(sends).toHaveLength(1);
+    expect(sends[0].payload.text).toContain('Прогон завершён');
+    expect(sends[0].payload.text).toContain('partial');
+  });
+
+  it('секреты (токен бота) не попадают в текст сообщения', async () => {
+    const { missed } = seedSchedule(database);
+    const failed = createScheduledRunQueries(database).getById(missed.id);
+    failed.status = 'failed';
+    failed.last_error = `auth failed for bot ${TOKEN} and password hunter2`;
+    await telegram.notify({ type: 'scheduled_run_update', scheduled_run: failed });
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage');
     expect(msg.payload.text).toContain('[redacted]');
@@ -606,17 +628,35 @@ describe('callback_query → управление прогонами и расп
     }]);
   }
 
-  it('trig: создаёт run из шаблона расписания и запускает его', async () => {
+  it('ctrig: подтверждение создаёт run из шаблона расписания и запускает его', async () => {
     const { scheduleId } = seedSchedule(database);
-    pressCallback(`trig:${scheduleId}`);
+    pressCallback(`ctrig:${scheduleId}`);
     await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
 
     const runs = createRunQueries(database).getAll(1, 100).items;
-    const created = runs.find((r) => r.name.startsWith('Morning'));
+    const created = runs.find((r) => r.name.startsWith('Morning') && r.status !== 'template');
     expect(created).toBeTruthy();
     expect(launchCalls).toContain(created.id);
     const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
     expect(answer.payload.text).toContain('Запуск создан');
+  });
+
+  it('trig: первый тап просит подтверждение и ничего не запускает', async () => {
+    const { scheduleId } = seedSchedule(database);
+    const before = createRunQueries(database).getAll(1, 100).total;
+    pressCallback(`trig:${scheduleId}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
+
+    expect(createRunQueries(database).getAll(1, 100).total).toBe(before);
+    expect(launchCalls).toHaveLength(0);
+    const markup = sentMessages.find((m) => m.method === 'editMessageReplyMarkup');
+    const buttons = markup.payload.reply_markup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.text === '✅ Подтвердить' && b.callback_data === `ctrig:${scheduleId}`)).toBe(true);
+    expect(buttons.some((b) => b.text === '❌ Отмена' && b.callback_data === 'cancelconfirm')).toBe(true);
+    // исходная кнопка запуска из клавиатуры убрана
+    expect(buttons.some((b) => b.callback_data === `trig:${scheduleId}`)).toBe(false);
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Подтвердите');
   });
 
   it('trig: выключенное расписание → текст «расписание выключено», run не создаётся', async () => {
@@ -628,7 +668,7 @@ describe('callback_query → управление прогонами и расп
     );
     // createWithTemplate уже создал template-run — он не в счёт
     const before = runQ.getAll(1, 100).total;
-    pressCallback(`trig:${r.schedule.id}`);
+    pressCallback(`ctrig:${r.schedule.id}`);
     await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
 
     const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
@@ -637,9 +677,9 @@ describe('callback_query → управление прогонами и расп
     expect(runQ.getAll(1, 100).total).toBe(before);
   });
 
-  it('startrun: запускает pending-прогон', async () => {
+  it('cstartrun: подтверждение запускает pending-прогон', async () => {
     const { run } = seedRun(database, { runStatus: 'pending', taskStatus: 'pending' });
-    pressCallback(`startrun:${run.id}`);
+    pressCallback(`cstartrun:${run.id}`);
     await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
 
     expect(launchCalls).toEqual([run.id]);
@@ -647,13 +687,52 @@ describe('callback_query → управление прогонами и расп
     expect(answer.payload.text).toContain('Прогон запущен');
   });
 
-  it('startrun: уже не pending → текст ошибки launcher', async () => {
-    const { run } = seedRun(database, { runStatus: 'running', taskStatus: 'running' });
+  it('startrun: первый тап просит подтверждение, прогон не запускается', async () => {
+    const { run } = seedRun(database, { runStatus: 'pending', taskStatus: 'pending' });
     pressCallback(`startrun:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
+
+    expect(launchCalls).toHaveLength(0);
+    const markup = sentMessages.find((m) => m.method === 'editMessageReplyMarkup');
+    const buttons = markup.payload.reply_markup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.text === '✅ Подтвердить' && b.callback_data === `cstartrun:${run.id}`)).toBe(true);
+    expect(buttons.some((b) => b.text === '❌ Отмена' && b.callback_data === 'cancelconfirm')).toBe(true);
+  });
+
+  it('cstartrun: подтверждение не-pending прогона → текст ошибки launcher', async () => {
+    const { run } = seedRun(database, { runStatus: 'running', taskStatus: 'running' });
+    pressCallback(`cstartrun:${run.id}`);
     await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
 
     const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
     expect(answer.payload.text).toContain('Only pending runs can be started');
+    expect(launchCalls).toHaveLength(0);
+  });
+
+  it('cancelconfirm: отмена возвращает исходные кнопки /status', async () => {
+    const { scheduleId } = seedSchedule(database);
+    // Настоящий текст /status — на нём проверяется ветка «текст не менялся»:
+    // отмена правит только клавиатуру.
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Статус')));
+    const statusText = sentMessages.find((m) => m.method === 'sendMessage').payload.text;
+
+    sentMessages.length = 0;
+    queueUpdates([{
+      update_id: 2,
+      callback_query: {
+        id: 'cb-cancel',
+        data: 'cancelconfirm',
+        message: { chat: { id: ALLOWED_CHAT }, message_id: 90, text: statusText },
+      },
+    }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
+
+    const markup = sentMessages.find((m) => m.method === 'editMessageReplyMarkup');
+    const buttons = markup.payload.reply_markup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.text === 'Запустить' && b.callback_data === `trig:${scheduleId}`)).toBe(true);
+    expect(buttons.some((b) => b.callback_data === 'cancelconfirm')).toBe(false);
+    // отмена не создаёт run и не запускает ничего
     expect(launchCalls).toHaveLength(0);
   });
 

@@ -1615,16 +1615,16 @@ subscriber: scheduler behavior, `execute/dismiss`, and the WS-GUI broadcast are 
 
 **Events delivered:**
 
-| Event | Content |
-|-------|---------|
-| Missed slot (`missed`) | Schedule name, slot time in local time + inline "Execute / Dismiss" buttons. One slot — one message. |
-| Run finished | Run name, status (completed/partial/cancelled), success/failed/total counts. |
-| Task failed | Project, profile, `error_message` (truncated to ~500 characters). |
-| Scheduler failed | Schedule name, slot, launch error. |
+|| Event | Content |
+||-------|---------|
+|| Missed slot (`missed`) | Schedule name, slot time in local time + inline "Execute / Dismiss" buttons. One slot — one message. |
+|| Run finished | Run name, status (completed/partial/cancelled), success/failed/total counts. One message per run: individual task failures are not pushed (errors are visible in run details). |
+|| Scheduler failed | Schedule name, slot, launch error. |
 
 **Buttons and `callback_data`:**
 - `exec:<schedule_id>:<run_id>` — performs the same operation as `POST /api/schedules/:sid/runs/:rid/execute`;
-- `dismiss:<schedule_id>:<run_id>` — same as `POST /api/schedules/:sid/runs/:rid/dismiss`.
+- `dismiss:<schedule_id>:<run_id>` — same as `POST /api/schedules/:sid/runs/:rid/dismiss`;
+- `trig:<schedule_id>` / `startrun:<run_id>` — the first tap asks for confirmation: the button row is replaced with `ctrig:<schedule_id>` / `cstartrun:<run_id>` + `cancelconfirm`; the confirmation performs the launch, cancel restores the original `/status` message.
 
 After a button press the buttons disappear and the outcome is appended to the message.
 Secrets (tokens, passwords, proxy credentials) never reach message texts or logs.
