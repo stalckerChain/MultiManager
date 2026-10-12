@@ -2,7 +2,7 @@
 
 > Порядок: сначала обсуждение, потом по одной задаче переносим в TASK.md. Задача про длину email закрыта как неактуальная (причина — дубль email + немой handleSave, см. пометку ниже), в очередь не входит.
 
-## ТЗ-6. Дефолтные лимиты в конфиге (новые раны / расписания / ретраи) — согласовано
+## ТЗ-6. Дефолтные лимиты в конфиге (новые раны / расписания / ретраи) — ВЫПОЛНЕНО (см. TASK.md, без бампа версии)
 - Проблема: дефолты захардкожены: `runs.parallel_limit` → 2 (`src/db/schema.js:45`, `src/db/queries.js:583,626`, `src/executor/index.js:46`), `global_parallel_limit` → 2 (`src/db/schema.js:547`, `src/executor/index.js:14-35`, `src/api/settings.js:50-53`), max попыток шедулера → 3 (`src/scheduler/index.js:183`, `src/db/queries.js:986`). Поменять без правки кода нельзя.
 - Решение: вынести в `system_config` три дефолта (только для новых, существующие не трогать): `default_run_parallel_limit`, `default_schedule_parallel_limit`, `default_schedule_max_attempts`. Диапазоны как сейчас: parallel 1..20, attempts напр. 1..5 (дефолт 3 = текущее поведение). Задержки ретраев `[1,5,15]` мин (`src/db/queries.js:989`) не трогаем.
 - Применение: при `POST /api/runs` без `parallel_limit` и при создании schedule/template (`src/api/schedules.js`, `createWithTemplate`, `template_run_id`) брать из конфига вместо `|| 2`; в `processDueRuns`/`markRetryOrFailed` сравнивать `attempt_count` с `default_schedule_max_attempts` вместо `3`. Фолбэк при пустом конфиге — текущие 2/2/3.
