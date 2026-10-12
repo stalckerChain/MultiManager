@@ -10,6 +10,7 @@ const {
   createRunQueries,
   createRunTaskQueries,
   createProjectQueries,
+  createProfileQueries,
 } = require('../../src/db/queries');
 const telegram = require('../../src/notify/telegram.js');
 
@@ -437,5 +438,323 @@ describe('reload: настройки применяются без переза�
     const callsBefore = getUpdatesCalls;
     await new Promise((r) => setTimeout(r, 100));
     expect(getUpdatesCalls).toBe(callsBefore);
+  });
+});
+
+describe('/status: последние прогоны и активные расписания', () => {
+  let database;
+
+  beforeEach(() => {
+    database = seedDb();
+    telegram.start(database);
+  });
+
+  // Прогоны с разными created_at (getAll сортирует created_at DESC) и
+  // счётчиками: A..E — пять последних не-template, template и самый старый
+  // не показываются (template вне пятёрки свежих).
+  function seedRunsForStatus() {
+    ensureProfileAndProject(database);
+    const runQ = createRunQueries(database);
+    const specs = [
+      { key: 'old', name: 'Run-old', status: 'completed', total: 9, success: 9, failed: 0 },
+      { key: 'T', name: 'Template-X', status: 'template', total: 2, success: 0, failed: 0 },
+      { key: 'A', name: 'Run-A', status: 'running', total: 5, success: 1, failed: 0 },
+      { key: 'B', name: 'Run-B', status: 'completed', total: 4, success: 4, failed: 0 },
+      { key: 'C', name: 'Run-C', status: 'partial', total: 4, success: 2, failed: 2 },
+      { key: 'D', name: 'Run-D', status: 'pending', total: 3, success: 0, failed: 0 },
+      { key: 'E', name: 'Run-E', status: 'cancelled', total: 3, success: 0, failed: 3 },
+    ];
+    const ids = {};
+    for (const [i, s] of specs.entries()) {
+      const run = runQ.create({ name: s.name, status: s.status });
+      database.prepare('UPDATE runs SET created_at = ?, total_tasks = ?, success_tasks = ?, failed_tasks = ? WHERE id = ?')
+        .run(`2026-01-${String(i + 1).padStart(2, '0')} 10:00:00`, s.total, s.success, s.failed, run.id);
+      ids[s.key] = run.id;
+    }
+    return ids;
+  }
+
+  function seedInactiveSchedule() {
+    ensureProfileAndProject(database);
+    const r = createScheduleQueries(database).createWithTemplate(
+      { name: 'Night', time_of_day: '23:30', days_of_week: [0, 6], is_active: false },
+      [{ project_name: 'proj1', profile_id: 'p1' }]
+    );
+    return r.schedule.id;
+  }
+
+  it('показывает 5 последних прогонов со статусом и счётчиками, template скрыт', async () => {
+    const ids = seedRunsForStatus();
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
+
+    const msg = sentMessages.find((m) => m.method === 'sendMessage');
+    expect(msg.payload.text).toContain('Статус');
+    for (const key of ['A', 'B', 'C', 'D', 'E']) {
+      expect(msg.payload.text).toContain(`Run-${key}`);
+    }
+    expect(msg.payload.text).toContain('Run-C • partial • всего 4 / успешно 2 / неуспешно 2');
+    expect(msg.payload.text).toContain('Run-D • pending • всего 3 / успешно 0 / неуспешно 0');
+    // template и прогон вне пятёрки последних не показываются
+    expect(msg.payload.text).not.toContain('Template-X');
+    expect(msg.payload.text).not.toContain('Run-old');
+    expect(msg.payload.text.match(/• (pending|running|completed|partial|cancelled) •/g)).toHaveLength(5);
+
+    // кнопки прогонов: pending — Run, partial — «Что упало», running — «Стоп»
+    const buttons = msg.payload.reply_markup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.text === 'Run' && b.callback_data === `startrun:${ids.D}`)).toBe(true);
+    expect(buttons.some((b) => b.text === 'Стоп' && b.callback_data === `stoprun:${ids.A}`)).toBe(true);
+    expect(buttons.some((b) => b.text === 'Что упало' && b.callback_data === `runfailed:${ids.C}`)).toBe(true);
+    expect(buttons.some((b) => b.text === 'Дублировать' && b.callback_data === `dup:${ids.E}`)).toBe(true);
+    expect(buttons.some((b) => b.text === 'Повторить неуспешные' && b.callback_data === `retry:${ids.E}`)).toBe(true);
+  });
+
+  it('активные расписания показаны с кнопкой «Запустить», выключенные — нет', async () => {
+    const { scheduleId } = seedSchedule(database);
+    const inactiveId = seedInactiveSchedule();
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
+
+    const msg = sentMessages.find((m) => m.method === 'sendMessage');
+    expect(msg.payload.text).toContain('Morning • 09:00 • дни 1');
+    expect(msg.payload.text).not.toContain('Night');
+
+    const buttons = msg.payload.reply_markup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.text === 'Запустить' && b.callback_data === `trig:${scheduleId}`)).toBe(true);
+    expect(buttons.some((b) => b.callback_data === `trig:${inactiveId}`)).toBe(false);
+  });
+});
+
+describe('/profiles и /help', () => {
+  let database;
+
+  beforeEach(() => {
+    database = seedDb();
+    telegram.start(database);
+  });
+
+  it('/profiles: счётчики и только не-остановленные, без секретов', async () => {
+    ensureProfileAndProject(database);
+    createProfileQueries(database).create({
+      name: 'auto_002', fingerprint_seed: 's2', platform: 'windows', user_agent: 'ua',
+      screen_resolution: '1920x1080', hardware_cores: 4, hardware_memory: 8,
+      email: 'secret-mail@example.com', wallet_password: 'wallet-secret',
+    });
+    createProfileQueries(database).updateStatus('p1', 'running');
+
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/profiles' } }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
+
+    const msg = sentMessages.find((m) => m.method === 'sendMessage');
+    expect(msg.payload.text).toContain('Профили');
+    expect(msg.payload.text).toContain('Запущено: 1 / Остановлено: 1');
+    expect(msg.payload.text).toContain('auto_001 — running');
+    // остановленный профиль — только счётчиком; секретов в тексте нет
+    expect(msg.payload.text).not.toContain('auto_002');
+    expect(msg.payload.text).not.toContain('secret-mail');
+    expect(msg.payload.text).not.toContain('wallet-secret');
+  });
+
+  it('/help: перечисляет все команды с описаниями', async () => {
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/help' } }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
+
+    const msg = sentMessages.find((m) => m.method === 'sendMessage');
+    expect(msg.payload.text).toContain('/status');
+    expect(msg.payload.text).toContain('/profiles');
+    expect(msg.payload.text).toContain('/help');
+    expect(msg.payload.text).toContain('/start');
+    expect(msg.payload.text).toContain('Кнопки');
+  });
+});
+
+describe('callback_query → управление прогонами и расписаниями', () => {
+  let database;
+  let launchCalls;
+  let originalLaunchRun;
+
+  beforeEach(() => {
+    const launcher = require('../../src/executor/launcher');
+    originalLaunchRun = launcher.launchRun;
+    launchCalls = [];
+    // Мок повторяет контракт launcher: стартует только pending, иначе reject.
+    launcher.launchRun = (runId) => {
+      const run = createRunQueries(database).getById(runId);
+      if (!run || run.status !== 'pending') {
+        return Promise.reject(new Error('Only pending runs can be started'));
+      }
+      launchCalls.push(runId);
+      return Promise.resolve({ status: 'started' });
+    };
+    database = seedDb();
+    telegram.start(database);
+  });
+
+  afterEach(() => {
+    const launcher = require('../../src/executor/launcher');
+    launcher.launchRun = originalLaunchRun;
+  });
+
+  function pressCallback(cqData, messageText = '📊 Статус MultiManager') {
+    queueUpdates([{
+      update_id: 1,
+      callback_query: {
+        id: 'cb1',
+        data: cqData,
+        message: { chat: { id: ALLOWED_CHAT }, message_id: 90, text: messageText },
+      },
+    }]);
+  }
+
+  it('trig: создаёт run из шаблона расписания и запускает его', async () => {
+    const { scheduleId } = seedSchedule(database);
+    pressCallback(`trig:${scheduleId}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    const runs = createRunQueries(database).getAll(1, 100).items;
+    const created = runs.find((r) => r.name.startsWith('Morning'));
+    expect(created).toBeTruthy();
+    expect(launchCalls).toContain(created.id);
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Запуск создан');
+  });
+
+  it('trig: выключенное расписание → текст «расписание выключено», run не создаётся', async () => {
+    ensureProfileAndProject(database);
+    const runQ = createRunQueries(database);
+    const r = createScheduleQueries(database).createWithTemplate(
+      { name: 'Night', time_of_day: '23:30', days_of_week: [0], is_active: false },
+      [{ project_name: 'proj1', profile_id: 'p1' }]
+    );
+    // createWithTemplate уже создал template-run — он не в счёт
+    const before = runQ.getAll(1, 100).total;
+    pressCallback(`trig:${r.schedule.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Расписание выключено');
+    expect(launchCalls).toHaveLength(0);
+    expect(runQ.getAll(1, 100).total).toBe(before);
+  });
+
+  it('startrun: запускает pending-прогон', async () => {
+    const { run } = seedRun(database, { runStatus: 'pending', taskStatus: 'pending' });
+    pressCallback(`startrun:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    expect(launchCalls).toEqual([run.id]);
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Прогон запущен');
+  });
+
+  it('startrun: уже не pending → текст ошибки launcher', async () => {
+    const { run } = seedRun(database, { runStatus: 'running', taskStatus: 'running' });
+    pressCallback(`startrun:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Only pending runs can be started');
+    expect(launchCalls).toHaveLength(0);
+  });
+
+  it('dup: создаёт прогон со всеми парами (общая логика с HTTP)', async () => {
+    const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'failed' });
+    const before = createRunQueries(database).getAll(1, 100).total;
+    pressCallback(`dup:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    const after = createRunQueries(database).getAll(1, 100);
+    expect(after.total).toBe(before + 1);
+    const created = after.items.find((r) => r.name.startsWith('Run ') && r.status === 'pending');
+    expect(created).toBeTruthy();
+    // дефолт лимита нового run — default_retry_parallel_limit (ТЗ-8)
+    expect(created.parallel_limit).toBe(1);
+    expect(launchCalls).toHaveLength(0);
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Создан прогон');
+  });
+
+  it('retry: пустой набор → текст «нечего повторять», а не молчание', async () => {
+    const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'success' });
+    const before = createRunQueries(database).getAll(1, 100).total;
+    pressCallback(`retry:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Нечего повторять');
+    expect(createRunQueries(database).getAll(1, 100).total).toBe(before);
+  });
+
+  it('retry: создаёт прогон только из неуспешных пар', async () => {
+    ensureProfileAndProject(database);
+    const runQ = createRunQueries(database);
+    const taskQ = createRunTaskQueries(database);
+    const run = runQ.create({ name: 'Src', status: 'completed' });
+    const ids = taskQ.batchInsert(run.id, [
+      { project_name: 'proj1', profile_id: 'p1' },
+      { project_name: 'proj1', profile_id: 'p1' },
+    ]);
+    taskQ.updateStatus(ids[0], 'success');
+    taskQ.updateStatus(ids[1], 'failed');
+    runQ.incrementCompleted(run.id, true);
+    runQ.incrementCompleted(run.id, false);
+
+    pressCallback(`retry:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    const runs = createRunQueries(database).getAll(1, 100).items;
+    const created = runs.find((r) => r.name.startsWith('Run ') && r.status === 'pending');
+    expect(created).toBeTruthy();
+    const createdTasks = createRunTaskQueries(database).getByRunId(created.id);
+    expect(createdTasks).toHaveLength(1);
+    expect(createdTasks[0].status).toBe('pending');
+  });
+
+  it('stoprun: переводит running в cancelled и валит задачи', async () => {
+    const { run } = seedRun(database, { runStatus: 'running', taskStatus: 'running' });
+    pressCallback(`stoprun:${run.id}`);
+    await waitFor(() => createRunQueries(database).getById(run.id).status === 'cancelled');
+
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Прогон остановлен');
+    expect(createRunQueries(database).getById(run.id).status).toBe('cancelled');
+    expect(createRunTaskQueries(database).getByRunId(run.id)[0].status).toBe('failed');
+  });
+
+  it('rundetail: отвечает новым сообщением с клетками матрицы', async () => {
+    const { run } = seedRun(database, { runStatus: 'running', taskStatus: 'failed', errorMessage: 'connection refused' });
+    pressCallback(`rundetail:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('🔎')));
+
+    const detail = sentMessages.find((m) => m.method === 'sendMessage' && m.payload.text.includes('🔎'));
+    expect(detail.payload.text).toContain('Run 2026-01-01');
+    expect(detail.payload.text).toContain('Статус: running');
+    expect(detail.payload.text).toContain('Клеток: 1');
+    expect(detail.payload.text).toContain('proj1 × auto_001 — failed');
+  });
+
+  it('runfailed: список упавших клеток с текстами ошибок', async () => {
+    const { run } = seedRun(database, { runStatus: 'partial', taskStatus: 'failed', errorMessage: 'connection refused' });
+    pressCallback(`runfailed:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Упавшие клетки')));
+
+    const failed = sentMessages.find((m) => m.method === 'sendMessage' && m.payload.text.includes('Упавшие клетки'));
+    expect(failed.payload.text).toContain('proj1 × auto_001');
+    expect(failed.payload.text).toContain('connection refused');
+  });
+
+  it('callback из чужого чата игнорируется', async () => {
+    const { run } = seedRun(database, { runStatus: 'running', taskStatus: 'running' });
+    queueUpdates([{
+      update_id: 1,
+      callback_query: {
+        id: 'cb-foreign',
+        data: `stoprun:${run.id}`,
+        message: { chat: { id: '999' }, message_id: 91, text: 'x' },
+      },
+    }]);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(sentMessages).toHaveLength(0);
+    expect(createRunQueries(database).getById(run.id).status).toBe('running');
   });
 });

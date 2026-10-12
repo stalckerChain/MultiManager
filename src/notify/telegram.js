@@ -18,6 +18,23 @@ const ERROR_MESSAGE_LIMIT = 500;
 // Bot API: токен имеет вид <digits>:<secret>. Используется для маскирования
 // секретов в исходящих текстах и логах.
 const BOT_TOKEN_RE = /\d{6,}:[A-Za-z0-9_-]{20,}/g;
+// Лимит длины сообщения TG (~4096): длинные списки режем до него.
+const TG_MESSAGE_LIMIT = 4096;
+// Сколько последних прогонов показывать в /status.
+const RUN_LIST_LIMIT = 5;
+// Сколько клеток матрицы показывать в деталях прогона.
+const RUN_DETAIL_CELLS_LIMIT = 30;
+
+// Справка по командам бота (единый язык сообщений — как остальные тексты модуля).
+const HELP_TEXT = [
+  '🤖 Команды MultiManager:',
+  '/status — статистика, последние прогоны и активные расписания с кнопками управления;',
+  '/profiles — статусы профилей (запущено / остановлено);',
+  '/help — эта справка;',
+  '/start — краткое приветствие.',
+  '',
+  'Кнопки: в /status — запуск расписания, старт/дублирование/повтор/стоп прогона, детали и упавшие клетки; в уведомлении о пропущенном слоте — «Выполнить» / «Отклонить».',
+].join('\n');
 
 // Модуль держит состояние процесса: БД, флаг остановки, контроллер abort
 // для long-polling и множество идемпотентности уведомлений.
@@ -129,18 +146,150 @@ function buildSchedulerFailedText(scheduledRun, schedule) {
   ].join('\n');
 }
 
-function buildStatusText() {
+function buildRunLine(run) {
+  return `• ${run.name || run.id} • ${run.status} • всего ${run.total_tasks ?? 0} / успешно ${run.success_tasks ?? 0} / неуспешно ${run.failed_tasks ?? 0}`;
+}
+
+function buildScheduleLine(schedule) {
+  const days = Array.isArray(schedule.days_of_week) ? schedule.days_of_week.join(', ') : String(schedule.days_of_week || '');
+  return `• ${schedule.name || schedule.id} • ${schedule.time_of_day} • дни ${days}`;
+}
+
+// Кнопки прогона: pending — Run; любой другой статус — дублирование/повтор;
+// running — ещё и стоп; partial — список упавших. Детали — у всех.
+function buildRunButtons(run) {
+  if (run.status === 'pending') {
+    return [
+      { text: 'Run', callback_data: `startrun:${run.id}` },
+      { text: 'Детали', callback_data: `rundetail:${run.id}` },
+    ];
+  }
+  const row = [];
+  if (run.status === 'running') {
+    row.push({ text: 'Стоп', callback_data: `stoprun:${run.id}` });
+  }
+  row.push({ text: 'Дублировать', callback_data: `dup:${run.id}` });
+  row.push({ text: 'Повторить неуспешные', callback_data: `retry:${run.id}` });
+  if (run.status === 'partial') {
+    row.push({ text: 'Что упало', callback_data: `runfailed:${run.id}` });
+  }
+  row.push({ text: 'Детали', callback_data: `rundetail:${run.id}` });
+  return row;
+}
+
+// Сообщение /status: статистика, последние прогоны и активные расписания
+// с кнопками управления. Возвращает { text, keyboard }.
+function buildStatusMessage() {
   const { total: runsTotal, items: runItems } = createRunQueries(db).getAll(1, 1000);
   const running = runItems.filter((r) => r.status === 'running').length;
   const schedules = createScheduleQueries(db).getAll();
-  const activeSchedules = schedules.filter((s) => s.is_active).length;
+  const activeSchedules = schedules.filter((s) => s.is_active);
   const missed = createScheduledRunQueries(db).getMissed().length;
-  return [
+  // template-прогоны служебные — в список не попадают.
+  const runs = runItems.slice(0, RUN_LIST_LIMIT).filter((r) => r.status !== 'template');
+
+  const buildText = (runList) => [
     '📊 Статус MultiManager',
     `Прогонов: ${runsTotal} (выполняется: ${running})`,
-    `Расписаний: ${schedules.length} (активных: ${activeSchedules})`,
+    `Расписаний: ${schedules.length} (активных: ${activeSchedules.length})`,
     `Пропущенных слотов: ${missed}`,
+    '',
+    '🏃 Последние прогоны',
+    ...runList.map(buildRunLine),
+    '',
+    '⏰ Активные расписания',
+    ...activeSchedules.map(buildScheduleLine),
   ].join('\n');
+
+  // Лимит TG ~4096: режем список прогонов, статистика первой.
+  let visibleRuns = runs;
+  let text = buildText(visibleRuns);
+  while (text.length > TG_MESSAGE_LIMIT && visibleRuns.length > 0) {
+    visibleRuns = visibleRuns.slice(0, -1);
+    text = buildText(visibleRuns);
+  }
+  if (text.length > TG_MESSAGE_LIMIT) {
+    text = truncate(text, TG_MESSAGE_LIMIT);
+  }
+
+  const keyboard = [
+    ...visibleRuns.map(buildRunButtons),
+    ...activeSchedules.map((s) => [{ text: 'Запустить', callback_data: `trig:${s.id}` }]),
+  ];
+  return { text, keyboard };
+}
+
+// /profiles: счётчики запущенных/остановленных + полный список только
+// не-остановленных (running/starting с именами); остановленные — счётчиком.
+// В сообщение попадают только имя и статус профиля — секретов нет.
+function buildProfilesText() {
+  const profiles = createProfileQueries(db).getAll();
+  const running = profiles.filter((p) => p.status === 'running').length;
+  const stopped = profiles.filter((p) => p.status === 'stopped').length;
+  const notStopped = profiles.filter((p) => p.status !== 'stopped');
+  const lines = [
+    '👤 Профили',
+    `Запущено: ${running} / Остановлено: ${stopped}`,
+  ];
+  if (notStopped.length > 0) {
+    lines.push('', 'Не остановлены:');
+    for (const p of notStopped) {
+      lines.push(`• ${p.name} — ${p.status}`);
+    }
+  }
+  return truncate(lines.join('\n'), TG_MESSAGE_LIMIT);
+}
+
+// Детали прогона: клетки матрицы (проект × профиль со статусами), длинные
+// списки резать до RUN_DETAIL_CELLS_LIMIT + счётчик остатка.
+function buildRunDetailText(runId) {
+  const run = createRunQueries(db).getById(runId);
+  if (!run) return '⚠️ Прогон не найден';
+  const tasks = createRunTaskQueries(db).getByRunId(runId);
+  const shown = tasks.slice(0, RUN_DETAIL_CELLS_LIMIT);
+  const lines = [
+    `🔎 Прогон: ${run.name || run.id}`,
+    `Статус: ${run.status}`,
+    `Клеток: ${tasks.length}`,
+    '',
+    ...shown.map((t) => `• ${t.project_name} × ${t.profile_name || t.profile_id} — ${t.status}`),
+  ];
+  if (tasks.length > shown.length) {
+    lines.push(`…и ещё ${tasks.length - shown.length}`);
+  }
+  return truncate(lines.join('\n'), TG_MESSAGE_LIMIT);
+}
+
+// Список упавших клеток partial-прогона с текстами ошибок (обрезка как в пушах).
+function buildRunFailedText(runId) {
+  const run = createRunQueries(db).getById(runId);
+  if (!run) return '⚠️ Прогон не найден';
+  const failed = createRunTaskQueries(db).getByRunId(runId).filter((t) => t.status === 'failed');
+  if (failed.length === 0) return '✅ Ошибок нет';
+  const lines = [`❌ Упавшие клетки прогона ${run.name || run.id} (${failed.length})`, ''];
+  for (const t of failed) {
+    lines.push(`• ${t.project_name} × ${t.profile_name || t.profile_id}`);
+    lines.push(`  ${truncate(t.error_message || 'детали недоступны', ERROR_MESSAGE_LIMIT)}`);
+  }
+  return truncate(lines.join('\n'), TG_MESSAGE_LIMIT);
+}
+
+// Правка исходного сообщения /status: пересобирает текст и клавиатуру из
+// текущего состояния БД (обновляет строки прогонов, убирает кнопки
+// завершённых переходов). Идентичный текст не правится — TG отклоняет.
+async function editStatusMessage(cfg, chatId, messageId, originalText) {
+  const status = buildStatusMessage();
+  if (status.text === originalText) return;
+  try {
+    await callApi(cfg.token, 'editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text: redactSecrets(status.text),
+      reply_markup: { inline_keyboard: status.keyboard },
+    });
+  } catch (err) {
+    logger.warn({ err: err.message }, 'telegram: editMessageText не удался');
+  }
 }
 
 async function callApi(token, method, payload) {
@@ -259,9 +408,16 @@ async function handleMessage(message, cfg) {
   }
   const text = (message.text || '').trim();
   if (text === '/status' || text.startsWith('/status')) {
-    await sendMessage(cfg, chatId, buildStatusText());
+    const status = buildStatusMessage();
+    await sendMessage(cfg, chatId, status.text, {
+      reply_markup: { inline_keyboard: status.keyboard },
+    });
   } else if (text === '/start' || text.startsWith('/start')) {
     await sendMessage(cfg, chatId, 'MultiManager: бот мониторинга автоматизации. Команда: /status');
+  } else if (text === '/profiles' || text.startsWith('/profiles')) {
+    await sendMessage(cfg, chatId, buildProfilesText());
+  } else if (text === '/help' || text.startsWith('/help')) {
+    await sendMessage(cfg, chatId, HELP_TEXT);
   }
 }
 
@@ -271,18 +427,71 @@ async function handleCallbackQuery(cq, cfg) {
     logger.warn('telegram: callback из чата вне allowlist проигнорирован');
     return;
   }
-  const match = /^(exec|dismiss):([^:\s]+):([^:\s]+)$/.exec(String(cq.data || ''));
-  if (!match) return;
-  const [, action, scheduleId, scheduledRunId] = match;
+  const data = String(cq.data || '');
+  const missedMatch = /^(exec|dismiss):([^:\s]+):([^:\s]+)$/.exec(data);
+  const actionMatch = /^(trig|startrun|dup|retry|stoprun|rundetail|runfailed):([^:\s]+)$/.exec(data);
+  if (!missedMatch && !actionMatch) return;
+  const action = missedMatch ? missedMatch[1] : actionMatch[1];
+  const targetId = missedMatch ? missedMatch[2] : actionMatch[2];
+  const scheduledRunId = missedMatch ? missedMatch[3] : null;
 
-  let resultText;
+  // editOriginal — правка исходного сообщения /status после действия;
+  // followUpText — ответ новым сообщением (детали / упавшие клетки).
+  let resultText = '';
+  let editOriginal = false;
+  let followUpText = null;
+
   try {
     if (action === 'exec') {
-      const result = schedulesApi.executeMissedRun(db, scheduleId, scheduledRunId);
+      const result = schedulesApi.executeMissedRun(db, targetId, scheduledRunId);
       resultText = result.ok ? '▶️ Запуск создан' : `⚠️ Не выполнено: ${truncate(result.error, 150)}`;
-    } else {
-      const result = schedulesApi.dismissMissedRun(db, scheduleId, scheduledRunId);
+    } else if (action === 'dismiss') {
+      const result = schedulesApi.dismissMissedRun(db, targetId, scheduledRunId);
       resultText = result.ok ? '🚫 Слот отклонён' : `⚠️ Не отклонено: ${truncate(result.error, 150)}`;
+    } else if (action === 'trig') {
+      const result = schedulesApi.triggerScheduleNow(db, targetId);
+      if (result.ok) {
+        resultText = '▶️ Запуск создан';
+      } else if (result.code === 'SCHEDULE_INACTIVE') {
+        resultText = '⚠️ Расписание выключено';
+      } else {
+        resultText = `⚠️ Не запущено: ${truncate(result.error, 150)}`;
+      }
+      editOriginal = true;
+    } else if (action === 'startrun') {
+      const { launchRun } = require('../executor/launcher');
+      await launchRun(targetId, { db });
+      resultText = '▶️ Прогон запущен';
+      editOriginal = true;
+    } else if (action === 'dup' || action === 'retry') {
+      const mode = action === 'dup' ? 'duplicate' : 'retry';
+      const result = require('../api/runs').cloneRun(targetId, mode, { db });
+      if (result.ok) {
+        resultText = `▶️ Создан прогон: ${truncate(result.run.name, 100)}`;
+      } else if (result.status === 404) {
+        resultText = '⚠️ Прогон не найден';
+      } else if (result.status === 400) {
+        resultText = mode === 'retry' ? '⚠️ Нечего повторять' : '⚠️ Нечего дублировать';
+      } else {
+        resultText = '⚠️ Не удалось создать прогон';
+      }
+      editOriginal = true;
+    } else if (action === 'stoprun') {
+      const result = require('../api/runs').cancelRun(targetId, { db });
+      if (result.ok) {
+        resultText = '⏹ Прогон остановлен';
+      } else if (result.status === 404) {
+        resultText = '⚠️ Прогон не найден';
+      } else {
+        resultText = '⚠️ Не удалось остановить прогон';
+      }
+      editOriginal = true;
+    } else if (action === 'rundetail') {
+      resultText = '⬇️ Детали прогона';
+      followUpText = buildRunDetailText(targetId);
+    } else if (action === 'runfailed') {
+      resultText = '⬇️ Ошибки прогона';
+      followUpText = buildRunFailedText(targetId);
     }
   } catch (err) {
     resultText = `⚠️ Ошибка: ${truncate(err.message, 150)}`;
@@ -297,9 +506,16 @@ async function handleCallbackQuery(cq, cfg) {
     logger.warn({ err: err.message }, 'telegram: answerCallbackQuery не удался');
   }
 
+  if (followUpText) {
+    await sendMessage(cfg, chatId, followUpText);
+  }
+
   const messageId = cq.message?.message_id;
-  if (messageId) {
-    const original = cq.message?.text || '';
+  if (!messageId) return;
+  const original = cq.message?.text || '';
+  if (missedMatch) {
+    // Прежнее поведение missed-кнопок: итог добавляется к сообщению,
+    // кнопки убираются.
     try {
       await callApi(cfg.token, 'editMessageText', {
         chat_id: chatId,
@@ -310,6 +526,8 @@ async function handleCallbackQuery(cq, cfg) {
     } catch (err) {
       logger.warn({ err: err.message }, 'telegram: editMessageText не удался');
     }
+  } else if (editOriginal) {
+    await editStatusMessage(cfg, chatId, messageId, original);
   }
 }
 
