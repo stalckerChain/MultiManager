@@ -365,6 +365,44 @@ function createCookieQueries(db) {
   };
 }
 
+function createProfileDataQueries(db) {
+  const getStmt = db.prepare('SELECT profile_id, value, updated_at FROM profile_data WHERE profile_id = ?');
+  const putStmt = db.prepare(`
+    INSERT INTO profile_data (profile_id, value)
+    VALUES (?, ?)
+    ON CONFLICT(profile_id) DO UPDATE SET
+      value = excluded.value,
+      updated_at = CURRENT_TIMESTAMP
+  `);
+  const removeStmt = db.prepare('DELETE FROM profile_data WHERE profile_id = ?');
+
+  function get(profileId) {
+    const row = getStmt.get(profileId);
+    if (!row) return undefined;
+    let value;
+    try {
+      value = JSON.parse(row.value);
+    } catch (_e) {
+      // Битый JSON в БД — повреждение данных; в сообщении только profileId
+      throw new Error(`Повреждены данные profile_data для профиля ${profileId}`);
+    }
+    return { profile_id: row.profile_id, value, updated_at: row.updated_at };
+  }
+
+  return {
+    get,
+
+    put(profileId, jsonValue) {
+      putStmt.run(profileId, JSON.stringify(jsonValue));
+      return get(profileId);
+    },
+
+    remove(profileId) {
+      return removeStmt.run(profileId).changes;
+    },
+  };
+}
+
 function createLogQueries(db) {
   const insert = db.prepare(`
     INSERT INTO profile_logs (profile_id, level, message, metadata)
@@ -1149,6 +1187,7 @@ module.exports = {
   createProfileQueries,
   createProxyQueries,
   createCookieQueries,
+  createProfileDataQueries,
   createLogQueries,
   createSystemConfigQueries,
   createProjectQueries,

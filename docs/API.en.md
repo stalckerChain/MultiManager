@@ -1931,6 +1931,47 @@ Callback endpoint for stAuto0. Updates status of one matrix cell. Localhost only
 
 ---
 
+## Internal API (stAuto0 KV Store)
+
+Endpoints for stAuto0: arbitrary JSON per profile. MM stores and returns the value as-is without interpreting it; stAuto0 parses it. One record per profile, 256 KB limit. Listing all records is not provided. All routes are localhost-only and require the same Bearer token. Seed phrases and secrets must not be written into `value` — MM does not interpret or inspect the content.
+
+### GET /api/internal/profile-data/:profileId
+
+Returns the stored value of the profile.
+
+**Parameters:** `:profileId` — profile UUID
+
+**Response (200):**
+```json
+{
+  "profile_id": "uuid",
+  "value": { "any": "json" },
+  "updated_at": "2026-10-12 10:00:00"
+}
+```
+
+**Response (404):** `{ "error": "Профиль не найден", "code": "NOT_FOUND" }` — profile missing; `{ "error": "Данные профиля не найдены", "code": "NO_DATA" }` — profile exists but no data was written yet.
+
+### PUT /api/internal/profile-data/:profileId
+
+Saves (fully overwrites) the profile value. No merge/patch — the new value replaces the previous one entirely.
+
+**Request Body:** `{ "value": <any JSON> }` — serialized size must not exceed 262144 bytes (256 KB)
+
+**Response (200):** `{ "profile_id": "uuid", "updated_at": "2026-10-12 10:00:00" }` — the `value` itself is not returned
+
+**Response (400):** `{ "error": "Ошибка валидации тела", ... }` — `value` is missing or not serializable; `{ "error": "Размер value (N байт) превышает лимит 262144 байт", "code": "VALUE_TOO_LARGE", "details": { "size": N, "limit": 262144 } }` — limit exceeded.
+**Response (404):** `{ "error": "Профиль не найден", "code": "NOT_FOUND" }`
+
+### DELETE /api/internal/profile-data/:profileId
+
+Deletes the profile value.
+
+**Response (204):** no body
+**Response (404):** `{ "error": "Профиль не найден", "code": "NOT_FOUND" }`; `{ "error": "Данные профиля не найдены", "code": "NO_DATA" }` — no data.
+
+---
+
 ## Profile Statuses
 
 | Status | Description |

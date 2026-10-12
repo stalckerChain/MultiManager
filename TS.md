@@ -277,6 +277,9 @@ Flow:
 | `/api/runs/:id/retry` | POST | Создать retry-run из невыполненных задач (`status != 'success'`), атомарно, `400` при пустом наборе, `404` если нет исходного |
 | `/api/runs/:id/duplicate` | POST | Создать полный дубликат run (все задачи), атомарно, `400` при пустом, `404` если нет исходного |
 | `/api/internal/runs/:id/task-status` | POST | Callback от stAuto0 — обновить статус клетки + error_message |
+| `/api/internal/profile-data/:profileId` | GET | KV stAuto0 — прочитать JSON профиля (`404 NO_DATA`, если не писали) |
+| `/api/internal/profile-data/:profileId` | PUT | KV stAuto0 — сохранить JSON профиля целиком, лимит 256 КБ (`400 VALUE_TOO_LARGE`) |
+| `/api/internal/profile-data/:profileId` | DELETE | KV stAuto0 — удалить JSON профиля (`404 NO_DATA`, если не писали) |
 
 -------------------------------
 ## 5. Стратегия логирования ✅ РЕАЛИЗОВАНО

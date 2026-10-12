@@ -16,6 +16,15 @@ const NEW_PROFILE_COLUMNS = [
   'profile_path',
 ];
 
+const PROFILE_DATA_TABLE_SQL = `
+    CREATE TABLE IF NOT EXISTS profile_data (
+      profile_id TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+    );
+  `;
+
 const AUTOMATION_TABLES_SQL = `
     CREATE TABLE IF NOT EXISTS projects (
       name TEXT PRIMARY KEY,
@@ -194,6 +203,8 @@ function createTables(db) {
       FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
     );
 
+    ${PROFILE_DATA_TABLE_SQL}
+
     CREATE TABLE IF NOT EXISTS profile_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       profile_id TEXT NOT NULL,
@@ -264,6 +275,12 @@ function migrateTables(db) {
   // Создаём automation-таблицы если их нет (используем тот же SQL что и createTables)
   if (db.pragma('table_info(projects)').length === 0) {
     db.exec(AUTOMATION_TABLES_SQL);
+  }
+
+  // Миграция profile_data: создаём таблицу KV-хранилища если её нет
+  // (тем же SQL, что и в createTables)
+  if (db.pragma('table_info(profile_data)').length === 0) {
+    db.exec(PROFILE_DATA_TABLE_SQL);
   }
 
   // Миграция proxies: добавляем колонку location если её нет

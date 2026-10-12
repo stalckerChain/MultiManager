@@ -1852,6 +1852,47 @@ stAuto0 回调端点。更新一个矩阵单元格的状态。仅限 localhost�
 
 ---
 
+## 内部 API（stAuto0 KV 存储）
+
+供 stAuto0 使用的端点：每个配置文件存储任意 JSON。MM 原样存储并返回该值，不做解释；由 stAuto0 自行解析。每个配置文件一条记录，上限 256 KB。不提供全部记录的列表。所有路由仅限 localhost，并要求相同的 Bearer 令牌。`value` 中不得写入助记词和密钥 —— MM 不解释也不检查内容。
+
+### GET /api/internal/profile-data/:profileId
+
+返回配置文件的已存储值。
+
+**参数：** `:profileId` —— 配置文件 UUID
+
+**响应 (200)：**
+```json
+{
+  "profile_id": "uuid",
+  "value": { "any": "json" },
+  "updated_at": "2026-10-12 10:00:00"
+}
+```
+
+**响应 (404)：** `{ "error": "Профиль не найден", "code": "NOT_FOUND" }` —— 配置文件不存在；`{ "error": "Данные профиля не найдены", "code": "NO_DATA" }` —— 配置文件存在，但尚未写入数据。
+
+### PUT /api/internal/profile-data/:profileId
+
+保存（完全覆盖）配置文件的值。不执行合并/补丁 —— 新值完全替换旧值。
+
+**请求体：** `{ "value": <任意 JSON> }` —— 序列化大小不得超过 262144 字节（256 KB）
+
+**响应 (200)：** `{ "profile_id": "uuid", "updated_at": "2026-10-12 10:00:00" }` —— 响应中不返回 `value` 本身
+
+**响应 (400)：** `{ "error": "Ошибка валидации тела", ... }` —— `value` 缺失或不可序列化；`{ "error": "Размер value (N байт) превышает лимит 262144 байт", "code": "VALUE_TOO_LARGE", "details": { "size": N, "limit": 262144 } }` —— 超出限制。
+**响应 (404)：** `{ "error": "Профиль не найден", "code": "NOT_FOUND" }`
+
+### DELETE /api/internal/profile-data/:profileId
+
+删除配置文件的值。
+
+**响应 (204)：** 无响应体
+**响应 (404)：** `{ "error": "Профиль не найден", "code": "NOT_FOUND" }`；`{ "error": "Данные профиля не найдены", "code": "NO_DATA" }` —— 无数据。
+
+---
+
 ## 配置文件状态
 
 | 状态 | 描述 |

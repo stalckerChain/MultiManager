@@ -202,6 +202,37 @@ const cookieImportSchema = z.object({
   content: z.string().min(1, 'content обязателен').max(500000, 'максимум 500KB'),
 });
 
+// --- Profile data (KV stAuto0) ---
+
+const PROFILE_DATA_MAX_BYTES = 262144; // 256 КБ
+
+const profileDataPutSchema = z.object({
+  value: z.unknown(),
+}).superRefine((data, ctx) => {
+  if (data.value === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['value'], message: 'value обязателен' });
+    return;
+  }
+  let serialized;
+  try {
+    serialized = JSON.stringify(data.value);
+  } catch (_e) {
+    serialized = undefined;
+  }
+  if (serialized === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['value'], message: 'value должен быть сериализуемым в JSON' });
+    return;
+  }
+  const size = Buffer.byteLength(serialized, 'utf8');
+  if (size > PROFILE_DATA_MAX_BYTES) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['value'],
+      message: `Размер value (${size} байт) превышает лимит ${PROFILE_DATA_MAX_BYTES} байт`,
+    });
+  }
+});
+
 module.exports = {
   validate,
   profileCreateSchema,
@@ -220,4 +251,6 @@ module.exports = {
   projectUpdateSchema,
   runCreateSchema,
   cookieImportSchema,
+  profileDataPutSchema,
+  PROFILE_DATA_MAX_BYTES,
 };

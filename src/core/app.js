@@ -21,6 +21,7 @@ const { createProjectsRouter } = require('../api/projects');
 const { createMatrixRouter } = require('../api/matrix');
 const { createRunsRouter } = require('../api/runs');
 const { createInternalRunsRouter } = require('../api/internal-runs');
+const { createInternalProfileDataRouter } = require('../api/internal-profile-data');
 const { createSchedulesRouter } = require('../api/schedules');
 const { setupWebSocket } = require('./websocket');
 
@@ -63,6 +64,7 @@ app.use('/api/projects', createProjectsRouter());
 app.use('/api/matrix', createMatrixRouter());
 app.use('/api/runs', createRunsRouter());
 app.use('/api/internal/runs', createInternalRunsRouter());
+app.use('/api/internal/profile-data', createInternalProfileDataRouter());
 app.use('/api/schedules', createSchedulesRouter());
 
 app.use((err, req, res, next) => {

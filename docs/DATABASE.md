@@ -138,6 +138,22 @@ SQLite база данных с WAL-журналированием и ACID-тр�
 
 ---
 
+### profile_data
+
+KV-хранилище stAuto0: одна запись произвольного JSON на профиль (последняя дата
+выполнения, флаги разовых функций и т.п.). MM хранит и отдаёт значение как есть,
+не интерпретируя его; листинга нет.
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `profile_id` | TEXT | Внешний ключ на profiles (PK) |
+| `value` | TEXT | Значение — сериализованный JSON |
+| `updated_at` | DATETIME | Дата обновления |
+
+**Каскадное удаление:** При удалении профиля удаляется и его запись `profile_data`.
+
+---
+
 ### system_config
 
 Хранит системные настройки.
@@ -254,6 +270,7 @@ SQLite база данных с WAL-журналированием и ACID-тр�
 profiles ──┬── proxies (proxy_id)
            ├── cookies (profile_id) [CASCADE DELETE]
            ├── profile_logs (profile_id) [CASCADE DELETE]
+           ├── profile_data (profile_id) [CASCADE DELETE]
            └── project_profile_config (profile_id) [CASCADE DELETE]
 projects ──┬── project_profile_config (project_name) [CASCADE DELETE]
            └── run_tasks (project_name) [CASCADE DELETE]
