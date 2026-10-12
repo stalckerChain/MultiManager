@@ -1,67 +1,53 @@
-# TASK — ТЗ-3. KV-хранилище stAuto0 (profile_id → JSON)
+# TASK — ТЗ-6. Дефолтные лимиты в конфиге (новые раны / расписания / ретраи)
 
 ## 1. Цель
-Дать stAuto0 место в MM для произвольного JSON на профиль (последняя дата выполнения, флаги разовых функций и т.п.). Внутрь JSON MM не лезет — хранит и отдаёт как есть, разбирает сам stAuto0. Одна запись на профиль, три операции без листинга, лимит 256 КБ.
+Вынести захардкоженные дефолты в `system_config` с редактированием из Settings, чтобы менять их без правки кода. Три параметра, применяются только к новым сущностям, существующие не трогаем.
 
-Очередь остальных согласованных ТЗ — в начале `ToDo.md` (ТЗ-4, ТЗ-6; ТЗ-2 и ТЗ-5 выполнены, v1.7.1 выпущен). В этой задаче делаем только ТЗ-3.
+Очередь остальных согласованных ТЗ — в начале `ToDo.md` (осталась ТЗ-4; ТЗ-2, ТЗ-3, ТЗ-5 выполнены, версия 1.7.2 выпущена). В этой задаче делаем только ТЗ-6.
 
 ## 2. Исходное состояние (подтверждено кодом)
-- Готовых KV нет. Есть: `GET /api/internal/profiles` (+`?range=`), `setup-reservation`, `profile-storage` (`src/api/internal.js`), `POST /api/internal/runs/:id/task-status` только со статусами (`src/api/internal-runs.js`).
-- Авторизация: всё `/api/internal*` висит за `authMiddleware` (`src/core/app.js:44-66`); `internal-runs` дополнительно режет не-localhost (`internal-runs.js:8-16`, с опцией `skipLocalhostCheck` для тестов). У `internal.js` своего localhost-гарда нет.
-- БД: `foreign_keys = ON` (`src/db/index.js:46`), удаление профиля — plain `DELETE` (`queries.js:133-134`), каскады — через `ON DELETE CASCADE` в схеме (образец: `cookies.profile_id`, `schema.js:194`).
-- Лимиты: `express.json({limit:'1mb'})` (`app.js:29`) — 256 КБ влезает без поднятия лимита, ничего менять не нужно.
-- Хелпер 413 в `src/api/errors.js` отсутствует (есть `badRequest/notFound/conflict/...`) — негабарит отвечаем `400`, новый класс ошибок не вводим.
+- `POST /api/runs` без `parallel_limit` → `2` (`src/api/runs.js:54`, `parallel_limit || 2`).
+- Создание schedule/template → `2` (`src/api/schedules.js` через `createWithTemplate`, `src/db/queries.js:775`, `schedData.parallel_limit || 2`).
+- `global_parallel_limit` → `2`, диапазон 1..20 (`src/db/schema.js:547`, `src/executor/index.js:14-35`, `src/api/settings.js:50-53`) — этот механизм не трогаем, он про глобальный кап, а не про дефолты создания.
+- Ретраи шедулера: максимум 3 попытки (`src/scheduler/index.js:183`, `attempt_count < 3`; `src/db/queries.js:986`, `nextAttempt >= 3`), задержки `[1,5,15]` мин (`queries.js:989`) — задержки не трогаем.
+- Особо: `retry`/`duplicate` (`runs.js:169`, `finalLimit = ... : 1`) по умолчанию ставят 1 — это вне скопа, оставить как есть (см. п.10).
 
-## 3. Граница задачи
-Входит: таблица `profile_data`, query-слой, 3 эндпоинта, валидация 256 КБ, тесты, `docs/API.md`.
-Не входит: LIST всех записей, merge/patch JSON (только перезапись целиком), шифрование, TTL/ротация, GUI (читает только stAuto0), ТЗ-4/ТЗ-6.
+## 3. Новые ключи `system_config`
+| Ключ | Диапазон | Дефолт (= текущее поведение) |
+|---|---|---|
+| `default_run_parallel_limit` | int 1..20 | `2` |
+| `default_schedule_parallel_limit` | int 1..20 | `2` |
+| `default_schedule_max_attempts` | int 1..5 | `3` |
+- Сид при старте по образцу `ensureGlobalParallelLimitDefault` (`schema.js:544-551`): `INSERT OR IGNORE` трёх ключей; вызывать из `migrateTables` рядом с существующим.
+- Пустое/битое значение в БД → фолбэк на дефолты выше (читать через общий хелпер `readIntConfig(db, key, fallback)` — вынести в `src/db/queries.js` или `src/api/settings.js`, использовать везде в задаче).
 
-## 4. БД
-1. Новая таблица в `createTables` (`src/db/schema.js`, рядом с `cookies`):
-   ```sql
-   CREATE TABLE IF NOT EXISTS profile_data (
-     profile_id TEXT PRIMARY KEY,
-     value TEXT NOT NULL,
-     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-     FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
-   );
-   ```
-   Значение хранить как текст `JSON.stringify(value)`; при чтении — `JSON.parse` (битый JSON в БД считать повреждением → 500 + лог, такой кейс кодом не создавать).
-2. Миграция для существующих БД в `migrateTables` по образцу automation-таблиц (`schema.js:265-267`): если таблицы нет — создать тем же SQL (вынести SQL в константу, использовать в обоих местах).
-3. Query-слой `createProfileDataQueries(db)` в `src/db/queries.js`, экспорт рядом с остальными (`...:1121-1133`):
-   - `get(profileId)` → `{profile_id, value: <parsed JSON>, updated_at} | undefined`;
-   - `put(profileId, jsonValue)` → upsert `INSERT ... ON CONFLICT(profile_id) DO UPDATE SET value=..., updated_at=CURRENT_TIMESTAMP`, вернуть запись;
-   - `remove(profileId)` → число удалённых строк.
-   Размер считать как `Buffer.byteLength(JSON.stringify(value), 'utf8')`.
+## 4. Точки применения (только новые сущности)
+1. `POST /api/runs` (`runs.js:54`): `parallel_limit || 2` → `parallel_limit ?? readDefault('default_run_parallel_limit', 2)`. Явный `parallel_limit` в запросе имеет приоритет; валидация `runCreateSchema` (1..50) не меняется — дефолт 1..20 всегда в неё входит.
+2. Создание schedule (`schedules.js` → `createWithTemplate` + `queries.js:775`): `parallel_limit || 2` → дефолт `default_schedule_parallel_limit`. Явный лимит в запросе — приоритет. Существующие template runs не пересчитывать.
+3. Ретраи: `scheduler/index.js:183` (`attempt_count < 3`) и `queries.js:986` (`nextAttempt >= 3`) → сравнение с `default_schedule_max_attempts` (читать из БД в обоих местах; в `processDueRuns` `db` уже есть). Задержки `[1,5,15]` и их индексацию по номеру попытки не менять: если `max_attempts > 3`, для попыток сверх 3-й использовать последний интервал (15 мин) — `delays[nextAttempt-1] || 15` (это уже так, `queries.js:990`, сохранить).
+4. Раны, созданные из шаблона шедулером (`insertRunWithLimitStmt`, `queries.js:1108`, `templateRun.parallel_limit : 2`), наследуют лимит шаблона — не менять.
 
-## 5. API
-Новый файл `src/api/internal-profile-data.js`, фабрика `createInternalProfileDataRouter(opts = {})` по образцу `internal-runs.js` (тот же localhost-guard + `skipLocalhostCheck` для тестов). Монтирование в `src/core/app.js` рядом с остальными internal: `app.use('/api/internal/profile-data', createInternalProfileDataRouter())` — за `authMiddleware`, как всё `/api/*`.
-- `GET /:profileId` → `200 {profile_id, value, updated_at}`; профиля нет → `404` (`notFound('Профиль')`); профиля есть, данных нет → `404 {code:'NO_DATA'}` (различать обязательно — stAuto0 по этому признаку понимает «ещё не писали»);
-- `PUT /:profileId {value: <любой JSON>}` → upsert, `200 {profile_id, updated_at}` (само value в ответе не возвращать — клиент его только что прислал, экономим трафик); профиля нет → `404`; `value` отсутствует → `400`; сериализованный размер > 262144 байт → `400 {code:'VALUE_TOO_LARGE'}` (через `badRequest`, details с фактическим размером);
-- `DELETE /:profileId` → данных нет → `404 {code:'NO_DATA'}`; есть → `204`; профиля нет → `404`.
-- Валидация тела через `zod` в `src/api/validate.js` (новая схема `profileDataPutSchema`: `{value: z.unknown()}` + `superRefine` на размер; `undefined`/функции/символы несериализуемого — `400`).
-- В логи писать только `profileId` + размер, никогда содержимое `value` (там могут быть любые данные stAuto0).
+## 5. Settings API + GUI
+- `GET /api/settings/automation` (`settings.js:37-76`): добавить три поля (`defaultRunParallelLimit`, `defaultScheduleParallelLimit`, `defaultScheduleMaxAttempts` в camelCase ответа, рядом с `proxyCheckParallel`).
+- `PUT /api/settings/automation`: принимать `default_run_parallel_limit`, `default_schedule_parallel_limit` (int 1..20), `default_schedule_max_attempts` (int 1..5); вне диапазона → `400`; каждое поле независимо опционально (как `proxy_check_parallel`, `settings.js:118-124`).
+- GUI Settings → Automation: три `a-input-number` с min/max и help-текстами (рядом с `proxyCheckParallel`, образец `Settings.vue` из ТЗ-2). i18n `ru/en/zh` (русский обязателен).
 
 ## 6. Тесты (обязательно)
-- integration (новый `tests/integration/internal-profile-data.test.js` по образцу `api-schedules.test.js`, с `skipLocalhostCheck`): PUT→GET round-trip тот же JSON (вложенный, с юникодом); перезапись PUT→PUT; DELETE чистит (повторный GET/DELETE → 404); несуществующий профиль → 404 на всех трёх; >256 КБ → 400 `VALUE_TOO_LARGE`; граница ровно 262144 байт — проходит; не-JSON тело (`{}` без value) → 400.
-- Каскад: удаление профиля (`DELETE /api/profiles/:id`) удаляет и запись `profile_data` (проверить напрямую через query-слой).
-- Auth: без токена → 401; с чужого IP (реальный guard без skip) → 403 — покрыть хотя бы один кейс.
-- Ручная приёмка: лимит `express.json` не срабатывает раньше нашего 400 (запись ~300 КБ даёт наш `VALUE_TOO_LARGE`, а не generic 413 от express).
+- unit/integration: новый run без `parallel_limit` берёт дефолт из конфига; смена дефолта влияет только на новые (старые runs хранят свой лимит); новый schedule без лимита берёт свой дефолт; `markRetryOrFailed`/`processDueRuns` останавливаются на новом `max_attempts` (напр. 1 → сразу `failed`, 5 → до 5 попыток с задержками 1/5/15/15/15); битый конфиг → фолбэк 2/2/3; PUT вне диапазона → 400.
+- Существующие тесты settings/runs/schedules должны остаться зелёными без правок (дефолты совпадают со старыми хардкодами).
 
 ## 7. Документация
-- `docs/API.md` (+ `en/zh` тем же патчем): раздел трёх эндпоинтов, скоп «одна запись на профиль», лимит 256 КБ, коды `NO_DATA`/`VALUE_TOO_LARGE`, пометка «MM содержимое не интерпретирует; сид-фразы и секреты туда не пишем».
-- `CHANGELOG.md`: секция `## v1.7.2` уже создана — дополнить/уточнить запись про KV-хранилище при расхождении с реализацией.
+- `docs/API.md` (+ `en/zh` тем же патчем): три новых поля `GET/PUT /api/settings/automation`, пометка «дефолты только для новых; существующие не меняются».
+- `CHANGELOG.md`: одна строка в `Unreleased` (релизной секции не создавать — версия остаётся 1.7.2).
 
 ## 8. Критерии приёмки
-- [x] PUT→GET возвращает идентичный JSON; перезапись целиком, без merge.
-- [x] Различение 404 «нет профиля» vs 404 `NO_DATA` «нет данных» на GET/DELETE.
-- [x] >256 КБ → 400 `VALUE_TOO_LARGE`; ровно лимит — проходит.
-- [x] Удаление профиля каскадно чистит запись; FK в схеме, pragma включён.
-- [x] Без токена 401, не-localhost 403; в логах нет содержимого value.
-- [x] Версия уже 1.7.2 во всех местах (манифесты, lock-корни, `TS.md`) — не менять; `git diff --check` чист; unit+integration зелёные.
+- [ ] Без явного лимита новый run/schedule создаётся с дефолтом из конфига; явный лимит приоритетнее.
+- [ ] Смена дефолтов не меняет существующие runs/schedules/scheduled_runs.
+- [ ] Ретраи останавливаются на новом `max_attempts`; задержки для лишних попыток — 15 мин.
+- [ ] PUT вне диапазона → 400; GUI показывает/меняет все три значения.
+- [ ] Версия НЕ бампится (остаётся 1.7.2); `git diff --check` чист; unit+integration зелёные.
 
 ## 9. Риски и запреты
-- Не добавлять LIST/поиск по содержимому — скоп зафиксирован.
-- Не класть value в логи/ответы листинга/бэкап-отчёты; бэкап-логика (`src/backup/index.js`) не меняется.
-- Не менять `express.json limit`, `authMiddleware`, поведение `internal.js`/`internal-runs.js`.
-- Размер считать в байтах UTF-8, а не в символах (`Buffer.byteLength`, не `String.length`).
+- Не трогать `global_parallel_limit`, задержки ретраев, `retry`/`duplicate` (дефолт 1), `execute missed`, авто-поллинг, `ensureFutureSlots`.
+- Не пересчитывать лимиты существующих сущностей ни при старте, ни при смене дефолтов.
+- Диапазоны дефолтов (1..20 / 1..5) уже, чем у `runCreateSchema` (1..50) — это нормально, дефолт всегда валиден; не расширять схему создания.
