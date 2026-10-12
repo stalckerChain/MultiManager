@@ -1,4 +1,52 @@
-﻿# TO-DO / НЕ РЕАЛИЗОВАННЫЙ ФУНКЦИОНАЛ
+﻿# ТЗ В РАБОТУ (очередь — брать по одной в TASK.md для разработчика)
+
+> Порядок: сначала обсуждение, потом по одной задаче переносим в TASK.md. Задача про длину email закрыта как неактуальная (причина — дубль email + немой handleSave, см. пометку ниже), в очередь не входит.
+
+## ТЗ-6. Дефолтные лимиты в конфиге (новые раны / расписания / ретраи) — согласовано
+- Проблема: дефолты захардкожены: `runs.parallel_limit` → 2 (`src/db/schema.js:45`, `src/db/queries.js:583,626`, `src/executor/index.js:46`), `global_parallel_limit` → 2 (`src/db/schema.js:547`, `src/executor/index.js:14-35`, `src/api/settings.js:50-53`), max попыток шедулера → 3 (`src/scheduler/index.js:183`, `src/db/queries.js:986`). Поменять без правки кода нельзя.
+- Решение: вынести в `system_config` три дефолта (только для новых, существующие не трогать): `default_run_parallel_limit`, `default_schedule_parallel_limit`, `default_schedule_max_attempts`. Диапазоны как сейчас: parallel 1..20, attempts напр. 1..5 (дефолт 3 = текущее поведение). Задержки ретраев `[1,5,15]` мин (`src/db/queries.js:989`) не трогаем.
+- Применение: при `POST /api/runs` без `parallel_limit` и при создании schedule/template (`src/api/schedules.js`, `createWithTemplate`, `template_run_id`) брать из конфига вместо `|| 2`; в `processDueRuns`/`markRetryOrFailed` сравнивать `attempt_count` с `default_schedule_max_attempts` вместо `3`. Фолбэк при пустом конфиге — текущие 2/2/3.
+- Настройки: расширить `GET/PUT /api/settings/automation` (`src/api/settings.js:37-115`) + GUI в Automation (рядом с `global_parallel_limit`), валидация 400 при выходе из диапазона. Миграция: `ensureGlobalParallelLimitDefault`-style insert дефолтов при старте.
+- Файлы: `src/db/schema.js`, `src/db/queries.js`, `src/scheduler/index.js`, `src/api/runs.js`, `src/api/schedules.js`, `src/api/settings.js`, `src/executor/index.js`, GUI Settings, `docs/API.md`, тесты.
+- Приёмка: без явного `parallel_limit` новый ран/слот создаётся с дефолтом из конфига; смена дефолта влияет только на новые; старые раны/расписания не меняются; ретраи останавливаются на новом `max_attempts`.
+
+## ТЗ-2. Таймаут при распределении прокси (фон + динамический лимит) — согласовано
+- Проблема: `POST /api/proxies/distribute/preview` синхронный и последовательный (`src/api/proxies.js:57-93`: rotate 10с + sleep 3с + check до 20с + timezone 5с на прокси). Клиент `gui/.../api/client.js:15` рвёт весь запрос через 30с. При 50–200 прокси preview стабильно упирается в суммарный таймаут, хотя пер-прокси пропуск (10с → failed) уже есть.
+- Решение (вариант 2): увести preview в фон как `account-setup` (`src/api/account-setup.js`): `202 + polling прогресса + stop`. Без жёсткого общего обрыва со стороны GUI.
+- Лимиты: пер-прокси оставить 10с (`src/proxy/index.js:230`, `rotateProxy`). Суммарный динамический: `N × 10с / parallel + буфер 60с`, где `N` — число проверяемых прокси, `parallel` — настраиваемый параметр в Settings (параллель проверки прокси, дефолт подобрать при реализации, напр. 5).
+- GUI как `AccountSetupModal`: `checked/working/failed/profiles_count`, обновление ~1.5с, кнопка Stop, после завершения — подтверждение `distribute` по `working_proxy_ids` как сейчас.
+- При обрыве/закрытии: сервер не бросает молчаливую фоновую запись в БД — либо прерывает по stop, либо честно показывает прогресс до конца.
+- Файлы: `src/api/proxies.js`, `src/proxy/index.js`, `src/api/settings.js`, `gui/.../views/Proxies.vue`, `gui/.../stores/proxies.js`, `docs/API.md`.
+- Приёмка: 200 прокси не дают клиентского таймаута 30с; медленный прокси → `failed`, остальные проверяются; `parallel` меняется из настроек; stop останавливает.
+
+## ТЗ-3. Эндпоинт хранения данных stAuto0 (скоп profile_id → JSON) — согласовано
+- Нужно: stAuto0 хранит в MM произвольный JSON на профиль (последняя дата выполнения проекта, флаги разовых функций и т.п.). Внутрь JSON MM не лезет, разбирает сам stAuto0. Читает только stAuto0. Хранить долго.
+- Скоп: одна запись на профиль (`profile_id → JSON`), не `project+key`, не список ключей.
+- Операции (3, без LIST): `GET /api/internal/profile-data/:profileId` (один), `PUT /api/internal/profile-data/:profileId {value: json}` (перезапись целиком), `DELETE /api/internal/profile-data/:profileId`.
+- Лимит: одно значение ≤ 256КБ (защита `app.db` + бэкапов; `express.json limit 1mb` в `src/core/app.js:29` поднять точечно только под этот роут при необходимости).
+- Хранение: новая таблица (напр. `profile_data(profile_id PK FK, value TEXT JSON, updated_at)`), `profile_id` валидировать существованием, при удалении профиля — CASCADE. Секреты/сид-фразы туда не пишем (общее правило MM).
+- Авторизация как у internal: за `authMiddleware` + localhost (см. `src/core/app.js:59`, `src/api/internal-runs.js:8-16`), без попадания секретов в логи.
+- Файлы: новый `src/api/internal-profile-data.js` (или в `internal.js`), `src/db/schema.js`, `src/db/queries.js`, `docs/API.md`, тесты.
+- Приёмка: PUT→GET возвращает тот же JSON; >256КБ → 413/400; DELETE чистит; несуществующий профиль → 404; чтение/запись только с токеном.
+
+## ТЗ-4. ТГ-клиент мониторинга автоматизации (модуль MM Core) — согласовано
+- Где: модуль MM Core (напр. `src/notify/telegram.js`), токен и allowlist `chat_id` в `system_config`/Settings. Чужие чаты игнорируются.
+- Что пушить (всё + шедулер): `run finished` (completed/partial/cancelled с цифрами), `task failed` (упавшая клетка сразу), `scheduler failed` (битый шаблон/ошибка executor).
+- «Вовремя не запустился»: кейс «не было света → сервер поднялся, время шедулера прошло → в десктопе окно запустить ли пропущенный». В ТГ такое же уведомление о `missed`-слоте: текст (название расписания, `planned_start_at`) + кнопки `Выполнить / Отклонить` (зеркало GUI-модалки missed, эндпоинты `POST /api/schedules/:sid/runs/:rid/execute|dismiss` в `src/api/schedules.js:267,313`).
+- Источник событий: существующие `broadcast` (`run_task_update`, `scheduled_run_update`, `schedule_update`) + генерация missed в `src/scheduler/index.js:78-144`. Дубликатов уведомлений не слать (идемпотентность по `scheduled_run.id+status`).
+- Приёмка: missed-слот → одно сообщение с кнопками; нажатие выполняет/отклоняет и обновляет статус; неавторизованный chat → игнор; без токена — модуль молча выключен, ошибок в Core нет.
+
+## ТЗ-5. Ручной запуск шедулера из списка — согласовано
+- Нужно: в списке расписаний кнопка Старт на любом schedule. Пример: расписание на 06:00, в 19:20 зашёл и нажал Старт — создаётся раннер с задачами из шаблона этого шедулера и запускается.
+- Поведение: внеплановый `run` из `template_run_id` через `createRunFromTemplateAtomically` + `launchRun` (как в `src/scheduler/index.js:194-218` и `execute missed` в `src/api/schedules.js:284-290`). Future/missed-слоты не трогать, `ensureFutureSlots` не пересоздавать из-за ручного старта.
+- Проверки: schedule активен/существует, шаблон валиден (есть задачи), нет висящего `processing` запрета — иначе 409 с понятной ошибкой.
+- GUI: кнопка в строке списка расписаний (+ тост со ссылкой на созданный run). Новый эндпоинт напр. `POST /api/schedules/:id/trigger-now → {run_id, scheduled_run: null}`.
+- Файлы: `src/api/schedules.js`, `src/db/queries.js` (scheduled), `src/executor/launcher.js`, GUI schedules, `tests/integration/api-schedules.test.js`, `docs/API.md`.
+- Приёмка: ручной старт создаёт `run` с задачами шаблона и запускает executor; слоты расписания не меняются; повторный старт работает; ошибки шаблона возвращают 409, не 500.
+
+> Закрыто / неактуально: длина email. Пример `stalckertaiko@gmail.com` (23 символа) vs `stalckertaiko@gmail.co` (22) — оба проходят `z.string().email()` (проверено прогоном схемы). Причина несрабатывания Сохранить — дубль email на другом профиле (`EMAIL_ALREADY_ASSIGNED` → 409 в `src/db/queries.js`, `src/api/profiles.js:16-21`) + немой `handleSave` без `try/catch/message` в `gui/.../views/Profiles.vue:328-335`. Отдельного лимита длины не вводим.
+
+# TO-DO / НЕ РЕАЛИЗОВАННЫЙ ФУНКЦИОНАЛ
 
 Этот документ содержит только будущие и нереализованные возможности. Согласованный дизайн текущей активной работы ведётся в [TASK.md](./TASK.md).
 
