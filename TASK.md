@@ -1,53 +1,41 @@
-# TASK — ТЗ-6. Дефолтные лимиты в конфиге (новые раны / расписания / ретраи)
+# TASK — ТЗ-7. Внятные ошибки сохранения профиля (вместо тишины)
 
 ## 1. Цель
-Вынести захардкоженные дефолты в `system_config` с редактированием из Settings, чтобы менять их без правки кода. Три параметра, применяются только к новым сущностям, существующие не трогаем.
+Ни одно сохранение профиля не должно fail молча: любая ошибка API показывается всплывающим окном с причиной. Дубль email — с именем аккаунта, где почта уже занята. Модалка при ошибке не закрывается (как уже делает `ProxyModal`).
 
-Очередь остальных согласованных ТЗ — в начале `ToDo.md` (осталась ТЗ-4; ТЗ-2, ТЗ-3, ТЗ-5 выполнены, версия 1.7.2 выпущена). В этой задаче делаем только ТЗ-6.
+Контекст: кейс `stalckertaiko@gmail.com` (23 символа) против `gmail.co` — дело было не в длине, а в дубле на другом профиле (`409 EMAIL_ALREADY_ASSIGNED`, `src/db/queries.js`, `src/api/profiles.js:16-21`). GUI ошибку глотал. Лимитов длины не вводим.
 
-## 2. Исходное состояние (подтверждено кодом)
-- `POST /api/runs` без `parallel_limit` → `2` (`src/api/runs.js:54`, `parallel_limit || 2`).
-- Создание schedule/template → `2` (`src/api/schedules.js` через `createWithTemplate`, `src/db/queries.js:775`, `schedData.parallel_limit || 2`).
-- `global_parallel_limit` → `2`, диапазон 1..20 (`src/db/schema.js:547`, `src/executor/index.js:14-35`, `src/api/settings.js:50-53`) — этот механизм не трогаем, он про глобальный кап, а не про дефолты создания.
-- Ретраи шедулера: максимум 3 попытки (`src/scheduler/index.js:183`, `attempt_count < 3`; `src/db/queries.js:986`, `nextAttempt >= 3`), задержки `[1,5,15]` мин (`queries.js:989`) — задержки не трогаем.
-- Особо: `retry`/`duplicate` (`runs.js:169`, `finalLimit = ... : 1`) по умолчанию ставят 1 — это вне скопа, оставить как есть (см. п.10).
+Очередь остальных согласованных ТЗ — в начале `ToDo.md` (осталась ТЗ-4; ТЗ-2, ТЗ-3, ТЗ-5, ТЗ-6 выполнены, версия 1.7.2 выпущена). В этой задаче делаем только ТЗ-7.
 
-## 3. Новые ключи `system_config`
-| Ключ | Диапазон | Дефолт (= текущее поведение) |
-|---|---|---|
-| `default_run_parallel_limit` | int 1..20 | `2` |
-| `default_schedule_parallel_limit` | int 1..20 | `2` |
-| `default_schedule_max_attempts` | int 1..5 | `3` |
-- Сид при старте по образцу `ensureGlobalParallelLimitDefault` (`schema.js:544-551`): `INSERT OR IGNORE` трёх ключей; вызывать из `migrateTables` рядом с существующим.
-- Пустое/битое значение в БД → фолбэк на дефолты выше (читать через общий хелпер `readIntConfig(db, key, fallback)` — вынести в `src/db/queries.js` или `src/api/settings.js`, использовать везде в задаче).
+## 2. Найденные немые места (подтверждено кодом — чинить все)
+1. `gui/src/renderer/views/Profiles.vue:328-335` `handleSave` — нет `try/catch`, нет тоста; модалка не закрывается, причины не видно.
+2. `gui/src/renderer/views/Proxies.vue:213-218` `handleSaveProfile` — то же самое (второй путь сохранения профиля).
+3. `gui/src/renderer/api/client.js:29-41` — интерсептор отбрасывает `details` (`error/response.data.details`): имя аккаунта-владельца из 409 до GUI не доходит. Без этого п.4 невозможен.
+4. `gui/src/renderer/stores/profiles.js:23-34` `create/update` — пробрасывают как есть, маппинга ошибок нет (это нормально, но обработчики выше обязаны их показывать — см. пп.1–2).
+- Эталон: `ProxyModal.vue:87-118` `handleOk` — `try/catch + message.error`, при ошибке модалка остаётся открытой. Сделать так же.
 
-## 4. Точки применения (только новые сущности)
-1. `POST /api/runs` (`runs.js:54`): `parallel_limit || 2` → `parallel_limit ?? readDefault('default_run_parallel_limit', 2)`. Явный `parallel_limit` в запросе имеет приоритет; валидация `runCreateSchema` (1..50) не меняется — дефолт 1..20 всегда в неё входит.
-2. Создание schedule (`schedules.js` → `createWithTemplate` + `queries.js:775`): `parallel_limit || 2` → дефолт `default_schedule_parallel_limit`. Явный лимит в запросе — приоритет. Существующие template runs не пересчитывать.
-3. Ретраи: `scheduler/index.js:183` (`attempt_count < 3`) и `queries.js:986` (`nextAttempt >= 3`) → сравнение с `default_schedule_max_attempts` (читать из БД в обоих местах; в `processDueRuns` `db` уже есть). Задержки `[1,5,15]` и их индексацию по номеру попытки не менять: если `max_attempts > 3`, для попыток сверх 3-й использовать последний интервал (15 мин) — `delays[nextAttempt-1] || 15` (это уже так, `queries.js:990`, сохранить).
-4. Раны, созданные из шаблона шедулером (`insertRunWithLimitStmt`, `queries.js:1108`, `templateRun.parallel_limit : 2`), наследуют лимит шаблона — не менять.
+## 3. Требования
+1. `client.js`: прокидывать `details` в объект ошибки (`err.details = error.response?.data?.details`), рядом с `code/status`. Ничего больше в интерсепторе не менять.
+2. Оба обработчика (`Profiles.handleSave`, `Proxies.handleSaveProfile`): `try/catch`, при ошибке — всплывающее окно (`notification.error`: заголовок + описание, не однострочный `message`, чтобы влезло имя аккаунта), модалка НЕ закрывается; при успехе — как сейчас (закрыть + обновить список).
+3. Дубль email (`code EMAIL_ALREADY_ASSIGNED`, details `{email, owner:{id,name}}` уже отдаёт бэкенд в create/update/assign-email через `rethrowProfileError`): текст вида «Email уже занят аккаунтом "<name>"» + сам email. Имя брать из `details.owner.name`, дублировать запросом за профилем не нужно. i18n `ru/en/zh` (русский обязателен).
+4. Остальные ошибки (400 валидация с `details[]`, 409 `PROFILE_EMAIL_ALREADY_SET`, сетевые): показывать текст сервера (`err.message`) + при 400 валидации первую деталь поля, без технических `code`/`status` в тексте пользователю.
+5. Аудит: пройтись по всем `@save`/`handleOk` профильных форм (`ProfileModal`, `AccountsTab`, вызовы `profilesStore.create/update`, `assignEmail` если дёргается из GUI) — убедиться, что ни один путь не глотает ошибку молча. Что найдётся — чинить в рамках задачи тем же паттерном.
 
-## 5. Settings API + GUI
-- `GET /api/settings/automation` (`settings.js:37-76`): добавить три поля (`defaultRunParallelLimit`, `defaultScheduleParallelLimit`, `defaultScheduleMaxAttempts` в camelCase ответа, рядом с `proxyCheckParallel`).
-- `PUT /api/settings/automation`: принимать `default_run_parallel_limit`, `default_schedule_parallel_limit` (int 1..20), `default_schedule_max_attempts` (int 1..5); вне диапазона → `400`; каждое поле независимо опционально (как `proxy_check_parallel`, `settings.js:118-124`).
-- GUI Settings → Automation: три `a-input-number` с min/max и help-текстами (рядом с `proxyCheckParallel`, образец `Settings.vue` из ТЗ-2). i18n `ru/en/zh` (русский обязателен).
+## 4. Что НЕ делаем
+- Не вводим лимиты длины email; валидацию бэкенда не меняем (409 с details уже есть и покрыт тестами).
+- Не меняем уникальность twitter/discord-почт (контролируется только основная `email` — так и остаётся).
+- Не трогаем `ProxyModal` (уже правильный), версию не бампим (остаётся 1.7.2).
 
-## 6. Тесты (обязательно)
-- unit/integration: новый run без `parallel_limit` берёт дефолт из конфига; смена дефолта влияет только на новые (старые runs хранят свой лимит); новый schedule без лимита берёт свой дефолт; `markRetryOrFailed`/`processDueRuns` останавливаются на новом `max_attempts` (напр. 1 → сразу `failed`, 5 → до 5 попыток с задержками 1/5/15/15/15); битый конфиг → фолбэк 2/2/3; PUT вне диапазона → 400.
-- Существующие тесты settings/runs/schedules должны остаться зелёными без правок (дефолты совпадают со старыми хардкодами).
+## 5. Тесты (обязательно)
+- GUI store/компонентные (по образцу `tests/unit/gui-proxies-store.test.js`): `client` прокидывает `details`; `handleSave`-пути показывают popup с именем владельца из `details.owner.name` и не закрывают модалку при ошибке; обычный 400 показывает текст сервера.
+- Существующие backend-тесты email-дубля (`tests/unit/profile-email.test.js`) должны остаться зелёными без правок.
 
-## 7. Документация
-- `docs/API.md` (+ `en/zh` тем же патчем): три новых поля `GET/PUT /api/settings/automation`, пометка «дефолты только для новых; существующие не меняются».
-- `CHANGELOG.md`: одна строка в `Unreleased` (релизной секции не создавать — версия остаётся 1.7.2).
+## 6. Документация
+- `CHANGELOG.md`: одна строка в `Unreleased` (релизной секции не создавать).
+- `docs/API.md` править только если поменяется контракт ошибок (не должен — контракт уже отдаёт details; если доки врут про это — поправить фактом).
 
-## 8. Критерии приёмки
-- [x] Без явного лимита новый run/schedule создаётся с дефолтом из конфига; явный лимит приоритетнее.
-- [x] Смена дефолтов не меняет существующие runs/schedules/scheduled_runs.
-- [x] Ретраи останавливаются на новом `max_attempts`; задержки для лишних попыток — 15 мин.
-- [x] PUT вне диапазона → 400; GUI показывает/меняет все три значения.
-- [x] Версия НЕ бампится (остаётся 1.7.2); `git diff --check` чист; unit+integration зелёные.
-
-## 9. Риски и запреты
-- Не трогать `global_parallel_limit`, задержки ретраев, `retry`/`duplicate` (дефолт 1), `execute missed`, авто-поллинг, `ensureFutureSlots`.
-- Не пересчитывать лимиты существующих сущностей ни при старте, ни при смене дефолтов.
-- Диапазоны дефолтов (1..20 / 1..5) уже, чем у `runCreateSchema` (1..50) — это нормально, дефолт всегда валиден; не расширять схему создания.
+## 7. Критерии приёмки
+- [ ] Длинный/дублирующийся email в форме → всплывающее окно с причиной; дубль — с именем аккаунта-владельца.
+- [ ] При ошибке модалка редактирования остаётся открытой, данные формы не теряются.
+- [ ] Проверены оба пути сохранения профиля (страницы Profiles и Proxies) + аудит остальных профильных сохранений.
+- [ ] Версия НЕ бампится; `git diff --check` чист; unit+integration зелёные; секретов (пароли почты/токены) в текстах ошибок нет.
