@@ -32,9 +32,11 @@ client.interceptors.response.use(
     const message = error.response?.data?.error || error.message;
     const code = error.response?.data?.code || 'ERR_UNKNOWN';
     const status = error.response?.status;
+    const details = error.response?.data?.details;
     const err = new Error(message);
     err.code = code;
     err.status = status;
+    if (details) err.details = details;
     const operationId = error.response?.data?.details?.operation_id;
     if (operationId) err.operationId = operationId;
     return Promise.reject(err);

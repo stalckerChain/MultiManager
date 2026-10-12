@@ -132,6 +132,7 @@ import { useAppStore } from '../stores/app.js';
 import { useTableScroll } from '../composables/useTableScroll.js';
 import ProxyModal from './ProxyModal.vue';
 import ProfileModal from './ProfileModal.vue';
+import { showProfileSaveError } from '../utils/profile-save-error.js';
 import ProxyPreviewModal from '../components/ProxyPreviewModal.vue';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal.vue';
 import { createPageSizeStore } from '../utils/page-size.js';
@@ -211,10 +212,14 @@ function showProfileModal(profile) {
 }
 
 async function handleSaveProfile(values) {
-  if (editingProfile.value) {
-    await profilesStore.update(editingProfile.value.id, values);
+  try {
+    if (editingProfile.value) {
+      await profilesStore.update(editingProfile.value.id, values);
+    }
+    profileModalOpen.value = false;
+  } catch (err) {
+    showProfileSaveError(err);
   }
-  profileModalOpen.value = false;
 }
 
 const columns = [

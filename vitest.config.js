@@ -10,6 +10,7 @@ export default defineConfig({
       i18next: path.resolve(__dirname, 'gui/node_modules/i18next'),
       'i18next-vue': path.resolve(__dirname, 'gui/node_modules/i18next-vue'),
       axios: path.resolve(__dirname, 'gui/node_modules/axios'),
+      'ant-design-vue': path.resolve(__dirname, 'gui/node_modules/ant-design-vue'),
     },
   },
   test: {

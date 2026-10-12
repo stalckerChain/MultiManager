@@ -164,6 +164,7 @@ import { useProxiesStore } from '../stores/proxies.js';
 import { useWebSocket } from '../composables/useWebSocket.js';
 import { useTableScroll } from '../composables/useTableScroll.js';
 import client from '../api/client.js';
+import { showProfileSaveError } from '../utils/profile-save-error.js';
 import ProfileModal from './ProfileModal.vue';
 import ProxyModal from './ProxyModal.vue';
 import CookieImportModal from './CookieImportModal.vue';
@@ -318,20 +319,28 @@ function showEditModal(profile) {
 }
 
 async function handleOneClick() {
-  await profilesStore.create({
-    name: `Profile ${Date.now()}`,
-    platform: 'windows',
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-  });
+  try {
+    await profilesStore.create({
+      name: `Profile ${Date.now()}`,
+      platform: 'windows',
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    });
+  } catch (err) {
+    showProfileSaveError(err);
+  }
 }
 
 async function handleSave(values) {
-  if (editingProfile.value) {
-    await profilesStore.update(editingProfile.value.id, values);
-  } else {
-    await profilesStore.create(values);
+  try {
+    if (editingProfile.value) {
+      await profilesStore.update(editingProfile.value.id, values);
+    } else {
+      await profilesStore.create(values);
+    }
+    modalOpen.value = false;
+  } catch (err) {
+    showProfileSaveError(err);
   }
-  modalOpen.value = false;
 }
 
 async function startProfile(id) {
