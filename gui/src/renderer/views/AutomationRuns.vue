@@ -363,7 +363,9 @@ function openCloneModal(run, mode) {
   cloneMode.value = mode;
   cloneSourceRun.value = run;
   cloneName.value = buildDefaultRunName();
-  cloneLimit.value = 1;
+  // Дефолт берём из Settings → Automation (default_retry_parallel_limit),
+  // чтобы UI и серверный дефолт не расходились; поле можно поменять вручную.
+  cloneLimit.value = Number.isInteger(store.retryParallelLimit) ? store.retryParallelLimit : 1;
   showCloneModal.value = true;
 }
 
@@ -442,6 +444,7 @@ function handleRunTaskUpdate(e) {
 
 onMounted(() => {
   store.fetchRuns(1, 50);
+  store.fetchRetryParallelLimit();
   startAutoRefresh();
   durationTimer = setInterval(() => {
     nowMs.value = Date.now();

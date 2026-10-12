@@ -61,6 +61,7 @@ router.get('/automation', (req, res) => {
   const defaultRunParallelLimit = readIntConfig(db, 'default_run_parallel_limit', 2, 20);
   const defaultScheduleParallelLimit = readIntConfig(db, 'default_schedule_parallel_limit', 2, 20);
   const defaultScheduleMaxAttempts = readIntConfig(db, 'default_schedule_max_attempts', 3, 5);
+  const defaultRetryParallelLimit = readIntConfig(db, 'default_retry_parallel_limit', 1, 20);
 
   const telegramEnabled = (configQueries.get('telegram_enabled') || '0') === '1';
   const telegramHasToken = !!(configQueries.get('telegram_bot_token') || '').trim();
@@ -91,11 +92,11 @@ router.get('/automation', (req, res) => {
     }
   }
 
-  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, availableProjects, telegramEnabled, telegramHasToken, telegramChatIds });
+  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, defaultRetryParallelLimit, availableProjects, telegramEnabled, telegramHasToken, telegramChatIds });
 });
 
 router.put('/automation', (req, res) => {
-  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts, telegram_enabled, telegram_bot_token, telegram_chat_ids } = req.body;
+  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts, default_retry_parallel_limit, telegram_enabled, telegram_bot_token, telegram_chat_ids } = req.body;
   // support both naming conventions
   if (global_parallel_limit === undefined && parallelLimit !== undefined) global_parallel_limit = parallelLimit;
 
@@ -147,6 +148,7 @@ router.put('/automation', (req, res) => {
     ['default_run_parallel_limit', default_run_parallel_limit, 20, 'default_run_parallel_limit must be integer 1..20'],
     ['default_schedule_parallel_limit', default_schedule_parallel_limit, 20, 'default_schedule_parallel_limit must be integer 1..20'],
     ['default_schedule_max_attempts', default_schedule_max_attempts, 5, 'default_schedule_max_attempts must be integer 1..5'],
+    ['default_retry_parallel_limit', default_retry_parallel_limit, 20, 'default_retry_parallel_limit must be integer 1..20'],
   ];
   for (const [key, raw, max, errMsg] of defaultLimits) {
     if (raw === undefined) continue;

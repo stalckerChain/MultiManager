@@ -180,7 +180,7 @@ function createRunsRouter(opts = {}) {
     const pad = (n) => String(n).padStart(2, '0');
     const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
     const finalName = name || `Run ${dateStr}`;
-    const finalLimit = parallel_limit != null ? parallel_limit : 1;
+    const finalLimit = parallel_limit != null ? parallel_limit : readDefault('default_retry_parallel_limit', 1, 20);
 
     try {
       const newRun = getRuns().createWithTasks(

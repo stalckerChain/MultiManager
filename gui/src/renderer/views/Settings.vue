@@ -72,6 +72,9 @@
         <a-form-item :label="t('settings.defaultScheduleMaxAttempts')" :help="t('settings.defaultScheduleMaxAttemptsHelp')">
           <a-input-number v-model:value="automation.defaultScheduleMaxAttempts" :min="1" :max="5" class="w-full" />
         </a-form-item>
+        <a-form-item :label="t('settings.defaultRetryParallelLimit')" :help="t('settings.defaultRetryParallelLimitHelp')">
+          <a-input-number v-model:value="automation.defaultRetryParallelLimit" :min="1" :max="20" class="w-full" />
+        </a-form-item>
         <a-form-item :label="t('settings.telegramEnabled')" :help="t('settings.telegramEnabledHelp')">
           <a-switch v-model:checked="automation.telegramEnabled" />
         </a-form-item>
@@ -148,6 +151,7 @@ const automation = ref({
   defaultRunParallelLimit: 2,
   defaultScheduleParallelLimit: 2,
   defaultScheduleMaxAttempts: 3,
+  defaultRetryParallelLimit: 1,
   availableProjects: [],
   telegramEnabled: false,
   telegramHasToken: false,
@@ -221,6 +225,7 @@ async function saveAutomationSettings() {
       default_run_parallel_limit: automation.value.defaultRunParallelLimit,
       default_schedule_parallel_limit: automation.value.defaultScheduleParallelLimit,
       default_schedule_max_attempts: automation.value.defaultScheduleMaxAttempts,
+      default_retry_parallel_limit: automation.value.defaultRetryParallelLimit,
       telegram_enabled: automation.value.telegramEnabled === true,
       telegram_chat_ids: telegramChatIdsText.value
         .split(',')

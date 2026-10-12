@@ -265,12 +265,13 @@ describe('GET/PUT /api/settings/automation — дефолты создания',
     }
   });
 
-  it('GET отдаёт дефолты 2/2/3 при чистой БД', async () => {
+  it('GET отдаёт дефолты 2/2/3 и дефолт retry 1 при чистой БД', async () => {
     const res = await request(app).get('/api/settings/automation');
     expect(res.status).toBe(200);
     expect(res.body.defaultRunParallelLimit).toBe(2);
     expect(res.body.defaultScheduleParallelLimit).toBe(2);
     expect(res.body.defaultScheduleMaxAttempts).toBe(3);
+    expect(res.body.defaultRetryParallelLimit).toBe(1);
   });
 
   it('GET отдаёт сохранённые значения', async () => {
@@ -278,10 +279,12 @@ describe('GET/PUT /api/settings/automation — дефолты создания',
     cfg.set('default_run_parallel_limit', '4');
     cfg.set('default_schedule_parallel_limit', '6');
     cfg.set('default_schedule_max_attempts', '5');
+    cfg.set('default_retry_parallel_limit', '8');
     const res = await request(app).get('/api/settings/automation');
     expect(res.body.defaultRunParallelLimit).toBe(4);
     expect(res.body.defaultScheduleParallelLimit).toBe(6);
     expect(res.body.defaultScheduleMaxAttempts).toBe(5);
+    expect(res.body.defaultRetryParallelLimit).toBe(8);
   });
 
   it('PUT сохраняет все три поля', async () => {
@@ -291,12 +294,14 @@ describe('GET/PUT /api/settings/automation — дефолты создания',
       default_run_parallel_limit: 4,
       default_schedule_parallel_limit: 7,
       default_schedule_max_attempts: 2,
+      default_retry_parallel_limit: 6,
     });
     expect(res.status).toBe(200);
     const cfg = createSystemConfigQueries(require('../../src/db').getDatabase());
     expect(cfg.get('default_run_parallel_limit')).toBe('4');
     expect(cfg.get('default_schedule_parallel_limit')).toBe('7');
     expect(cfg.get('default_schedule_max_attempts')).toBe('2');
+    expect(cfg.get('default_retry_parallel_limit')).toBe('6');
   });
 
   it('PUT вне диапазона → 400 без записи', async () => {
@@ -314,9 +319,18 @@ describe('GET/PUT /api/settings/automation — дефолты создания',
       default_schedule_max_attempts: 6,
     });
     expect(res2.status).toBe(400);
+    for (const bad of [0, 21, 'x']) {
+      const res = await request(app).put('/api/settings/automation').send({
+        stAuto0Path: 'C:\\fake\\stAuto0',
+        pythonPath: 'C:\\fake\\python.exe',
+        default_retry_parallel_limit: bad,
+      });
+      expect(res.status).toBe(400);
+    }
     const cfg = createSystemConfigQueries(require('../../src/db').getDatabase());
     expect(cfg.get('default_run_parallel_limit')).toBe('2');
     expect(cfg.get('default_schedule_max_attempts')).toBe('3');
+    expect(cfg.get('default_retry_parallel_limit')).toBe('1');
   });
 
   it('каждое поле опционально независимо', async () => {
@@ -330,5 +344,89 @@ describe('GET/PUT /api/settings/automation — дефолты создания',
     expect(cfg.get('default_run_parallel_limit')).toBe('2');
     expect(cfg.get('default_schedule_max_attempts')).toBe('3');
     expect(cfg.get('default_schedule_parallel_limit')).toBe('9');
+    expect(cfg.get('default_retry_parallel_limit')).toBe('1');
+  });
+});
+
+describe.each([
+  ['retry', 'retry'],
+  ['duplicate', 'duplicate'],
+])('POST /api/runs/:id/%s — default_retry_parallel_limit', (_label, mode) => {
+  let db, app, runQueries;
+
+  function seedSourceRun() {
+    // исходный прогон с двумя pending-задачами: retry возьмёт их как
+    // не-success, duplicate — все; режимы расходятся только этим
+    return runQueries.createWithTasks(
+      { name: 'Src', parallel_limit: 4 },
+      [
+        { project_name: 'concrete', profile_id: 'p1' },
+        { project_name: 'concrete', profile_id: 'p2' },
+      ]
+    );
+  }
+
+  beforeEach(() => {
+    db = newDb();
+    const matrix = seedMatrix(db);
+    runQueries = createRunQueries(db);
+    app = express();
+    app.use(express.json());
+    app.use('/api/runs', createRunsRouter({
+      db,
+      runQueries,
+      runTaskQueries: createRunTaskQueries(db),
+      matrixQueries: matrix,
+    }));
+  });
+
+  it(`${mode} без лимита берёт дефолт из конфига`, async () => {
+    createSystemConfigQueries(db).set('default_retry_parallel_limit', '7');
+    const src = seedSourceRun();
+    const res = await request(app).post(`/api/runs/${src.id}/${mode}`).send({});
+    expect(res.status).toBe(201);
+    expect(runQueries.getById(res.body.run_id).parallel_limit).toBe(7);
+  });
+
+  it('явный лимит в запросе приоритетнее дефолта', async () => {
+    createSystemConfigQueries(db).set('default_retry_parallel_limit', '7');
+    const src = seedSourceRun();
+    const res = await request(app).post(`/api/runs/${src.id}/${mode}`).send({ parallel_limit: 3 });
+    expect(res.status).toBe(201);
+    expect(runQueries.getById(res.body.run_id).parallel_limit).toBe(3);
+  });
+
+  it('смена дефолта влияет только на новые прогоны', async () => {
+    createSystemConfigQueries(db).set('default_retry_parallel_limit', '3');
+    const src = seedSourceRun();
+    const first = await request(app).post(`/api/runs/${src.id}/${mode}`).send({});
+    expect(runQueries.getById(first.body.run_id).parallel_limit).toBe(3);
+    createSystemConfigQueries(db).set('default_retry_parallel_limit', '9');
+    const second = await request(app).post(`/api/runs/${src.id}/${mode}`).send({});
+    expect(runQueries.getById(second.body.run_id).parallel_limit).toBe(9);
+    expect(runQueries.getById(first.body.run_id).parallel_limit).toBe(3);
+  });
+
+  it('битый конфиг → дефолт 1', async () => {
+    createSystemConfigQueries(db).set('default_retry_parallel_limit', 'garbage');
+    const src = seedSourceRun();
+    const res = await request(app).post(`/api/runs/${src.id}/${mode}`).send({});
+    expect(res.status).toBe(201);
+    expect(runQueries.getById(res.body.run_id).parallel_limit).toBe(1);
+  });
+
+  it('значение выше 20 в конфиге → дефолт 1 (защита от ручной правки БД)', async () => {
+    createSystemConfigQueries(db).set('default_retry_parallel_limit', '50');
+    const src = seedSourceRun();
+    const res = await request(app).post(`/api/runs/${src.id}/${mode}`).send({});
+    expect(res.status).toBe(201);
+    expect(runQueries.getById(res.body.run_id).parallel_limit).toBe(1);
+  });
+
+  it('дефолт 1 → прежнее поведение', async () => {
+    const src = seedSourceRun();
+    const res = await request(app).post(`/api/runs/${src.id}/${mode}`).send({});
+    expect(res.status).toBe(201);
+    expect(runQueries.getById(res.body.run_id).parallel_limit).toBe(1);
   });
 });

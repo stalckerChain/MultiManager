@@ -1614,6 +1614,7 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "defaultRunParallelLimit": 2,
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
+  "defaultRetryParallelLimit": 1,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
@@ -1632,6 +1633,14 @@ an array of strings", "code": "BAD_REQUEST" }`.
 попыток запуска расписания при сбое (1..5, по умолчанию 3). **Применяются только к новым
 сущностям; существующие runs/schedules/scheduled_runs не пересчитываются.** Пустое или
 некорректное значение в конфиге откатывается к дефолту.
+
+`defaultRetryParallelLimit` — дефолт для действий Retry failed / Дублировать
+(`system_config.default_retry_parallel_limit`, 1..20, по умолчанию 1): лимит параллельности
+нового прогона, созданного из существующего (`POST /api/runs/:id/retry`,
+`POST /api/runs/:id/duplicate`) без явного `parallel_limit` в теле. **Применяется только к
+новым retry/duplicate-прогонам; существующие раны не пересчитываются.** Явный лимит в
+запросе приоритетнее. Пустое, некорректное или превышающее 20 значение в конфиге
+откатывается к дефолту 1.
 
 `telegramEnabled`, `telegramHasToken`, `telegramChatIds` — состояние Telegram-уведомлений
 (`system_config.telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids`). Сам токен
@@ -1655,6 +1664,7 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "default_run_parallel_limit": 4,
   "default_schedule_parallel_limit": 4,
   "default_schedule_max_attempts": 3,
+  "default_retry_parallel_limit": 2,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
   "telegram_chat_ids": ["123456789", "-1001234567890"]
@@ -1662,11 +1672,14 @@ an array of strings", "code": "BAD_REQUEST" }`.
 ```
 
 **Ответ (400):** `proxy_check_parallel` вне диапазона 1..10 — значение не сохраняется.
-Аналогично `default_run_parallel_limit`/`default_schedule_parallel_limit` вне 1..20 и
-`default_schedule_max_attempts` вне 1..5. Каждое поле опционально независимо.
+Аналогично `default_run_parallel_limit`/`default_schedule_parallel_limit` и
+`default_retry_parallel_limit` вне 1..20 и `default_schedule_max_attempts` вне 1..5. Каждое
+поле опционально независимо.
 
 Три поля дефолтов создания применяются **только к новым** задачам, расписаниям и попыткам
-их запуска; существующие сущности не меняются.
+их запуска; существующие сущности не меняются. `default_retry_parallel_limit` применяется
+**только к новым** retry/duplicate-прогонам (Retry failed / Дублировать); существующие раны
+не меняются.
 
 Telegram-поля (каждое независимо опционально):
 - `telegram_enabled` — `0/1` или boolean; иное значение → `400`.

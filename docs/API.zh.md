@@ -1442,6 +1442,7 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
   "defaultRunParallelLimit": 2,
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
+  "defaultRetryParallelLimit": 1,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
@@ -1457,6 +1458,12 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 创建默认值（`system_config`）：新任务并行限制（1..20，默认 2）、新计划并行限制
 （1..20，默认 2）、计划运行最大重试次数（1..5，默认 3）。**仅应用于新实体；
 现有 runs/schedules/scheduled_runs 不会重新计算。** 配置中的空值或无效值回退到默认值。
+
+`defaultRetryParallelLimit` — 重试失败 / 复制操作的默认值
+（`system_config.default_retry_parallel_limit`，1..20，默认 1）：从现有运行创建新运行
+（`POST /api/runs/:id/retry`、`POST /api/runs/:id/duplicate`）且请求体中未显式指定
+`parallel_limit` 时的并行限制。**仅应用于新的 retry/duplicate 运行；现有运行不会重新
+计算。** 请求中的显式限制优先。配置中的空值、无效值或超过 20 的值回退到默认值 1。
 
 `telegramEnabled`、`telegramHasToken`、`telegramChatIds` — Telegram 通知状态
 （`system_config.telegram_enabled`、`telegram_bot_token`、`telegram_chat_ids`）。
@@ -1480,6 +1487,7 @@ Core 正常工作。**
   "default_run_parallel_limit": 4,
   "default_schedule_parallel_limit": 4,
   "default_schedule_max_attempts": 3,
+  "default_retry_parallel_limit": 2,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
   "telegram_chat_ids": ["123456789", "-1001234567890"]
@@ -1487,10 +1495,13 @@ Core 正常工作。**
 ```
 
 **响应 (400)：** `proxy_check_parallel` 超出 1..10 — 值不会保存。
-同理 `default_run_parallel_limit`/`default_schedule_parallel_limit` 超出 1..20 和
-`default_schedule_max_attempts` 超出 1..5。每个字段均可独立省略。
+同理 `default_run_parallel_limit`/`default_schedule_parallel_limit` 与
+`default_retry_parallel_limit` 超出 1..20 和 `default_schedule_max_attempts` 超出 1..5。
+每个字段均可独立省略。
 
 三个创建默认值字段**仅应用于新的**任务、计划及其运行尝试；现有实体不受影响。
+`default_retry_parallel_limit` **仅应用于新的** retry/duplicate 运行（重试失败 / 复制）；
+现有运行不受影响。
 
 Telegram 字段（各自独立可选）：
 - `telegram_enabled` — `0/1` 或布尔值；其他值 → `400`。

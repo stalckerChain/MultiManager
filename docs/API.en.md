@@ -1520,6 +1520,7 @@ If paths are not configured in the database, default values are used:
   "defaultRunParallelLimit": 2,
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
+  "defaultRetryParallelLimit": 1,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
@@ -1537,6 +1538,14 @@ creation defaults (`system_config`): parallel limit for new runs (1..20, default
 schedules (1..20, default 2), and maximum retry attempts for a scheduled run (1..5,
 default 3). **Applied to new entities only; existing runs/schedules/scheduled_runs are
 not recalculated.** An empty or invalid value in the config falls back to the default.
+
+`defaultRetryParallelLimit` — default for the Retry failed / Duplicate actions
+(`system_config.default_retry_parallel_limit`, 1..20, default 1): the parallel limit of a
+new run created from an existing one (`POST /api/runs/:id/retry`,
+`POST /api/runs/:id/duplicate`) without an explicit `parallel_limit` in the body.
+**Applied to new retry/duplicate runs only; existing runs are not recalculated.** An
+explicit limit in the request takes precedence. An empty, invalid, or above-20 value in
+the config falls back to the default 1.
 
 `telegramEnabled`, `telegramHasToken`, `telegramChatIds` — state of Telegram notifications
 (`system_config.telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids`). The token
@@ -1560,6 +1569,7 @@ Update automation settings (paths, parallelLimit, proxy_check_parallel). If path
   "default_run_parallel_limit": 4,
   "default_schedule_parallel_limit": 4,
   "default_schedule_max_attempts": 3,
+  "default_retry_parallel_limit": 2,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
   "telegram_chat_ids": ["123456789", "-1001234567890"]
@@ -1567,11 +1577,14 @@ Update automation settings (paths, parallelLimit, proxy_check_parallel). If path
 ```
 
 **Response (400):** `proxy_check_parallel` outside 1..10 — the value is not saved.
-Likewise `default_run_parallel_limit`/`default_schedule_parallel_limit` outside 1..20 and
-`default_schedule_max_attempts` outside 1..5. Each field is independently optional.
+Likewise `default_run_parallel_limit`/`default_schedule_parallel_limit` and
+`default_retry_parallel_limit` outside 1..20 and `default_schedule_max_attempts` outside
+1..5. Each field is independently optional.
 
 The three creation-default fields are applied to **new** runs, schedules and their run
-attempts only; existing entities are not changed.
+attempts only; existing entities are not changed. `default_retry_parallel_limit` is applied
+to **new** retry/duplicate runs (Retry failed / Duplicate) only; existing runs are not
+changed.
 
 Telegram fields (each independently optional):
 - `telegram_enabled` — `0/1` or boolean; anything else → `400`.

@@ -596,6 +596,7 @@ function ensureDefaultCreationLimitsDefaults(db) {
     ['default_run_parallel_limit', '2'],
     ['default_schedule_parallel_limit', '2'],
     ['default_schedule_max_attempts', '3'],
+    ['default_retry_parallel_limit', '1'],
   ];
   try {
     for (const [key, value] of defaults) {

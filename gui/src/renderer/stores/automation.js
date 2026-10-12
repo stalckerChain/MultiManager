@@ -10,6 +10,7 @@ export const useAutomationStore = defineStore('automation', () => {
   const currentRun = ref(null);
   const schedules = ref([]);
   const missedRuns = ref([]);
+  const retryParallelLimit = ref(1);
   const loading = ref(false);
   const error = ref(null);
 
@@ -147,6 +148,18 @@ export const useAutomationStore = defineStore('automation', () => {
     return missedRuns.value;
   }
 
+  // Дефолт лимита для retry/duplicate из настроек автоматизации.
+  async function fetchRetryParallelLimit() {
+    try {
+      const { data } = await client.get('/api/settings/automation');
+      const n = Number(data?.defaultRetryParallelLimit);
+      retryParallelLimit.value = Number.isInteger(n) && n >= 1 && n <= 20 ? n : 1;
+    } catch {
+      retryParallelLimit.value = 1;
+    }
+    return retryParallelLimit.value;
+  }
+
   async function executeMissed(scheduleId, scheduledRunId) {
     const { data } = await client.post(`/api/schedules/${encodeURIComponent(scheduleId)}/runs/${encodeURIComponent(scheduledRunId)}/execute`);
     await fetchMissed();
@@ -161,9 +174,10 @@ export const useAutomationStore = defineStore('automation', () => {
   }
 
   return {
-    matrix, projects, profiles, runs, currentRun, schedules, missedRuns, loading, error,
+    matrix, projects, profiles, runs, currentRun, schedules, missedRuns, retryParallelLimit, loading, error,
     fetchMatrix, updateMatrix, createRun, fetchRuns, fetchRun,
     startRun, cancelRun, retryRun, duplicateRun, fetchProjects, syncProjects, deleteProject, updateProject,
     fetchSchedules, createSchedule, updateSchedule, deleteSchedule, fetchMissed, executeMissed, dismissMissed, triggerSchedule,
+    fetchRetryParallelLimit,
   };
 });
