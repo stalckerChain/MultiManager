@@ -572,6 +572,9 @@ function createRunQueries(db) {
     VALUES (?, ?, ?, 'pending', NULL, NULL, NULL, NULL, NULL)
   `);
   const updateParallelLimitStmt = db.prepare('UPDATE runs SET parallel_limit = ? WHERE id = ?');
+  const getTemplateTasksStmt = db.prepare('SELECT project_name, profile_id FROM run_tasks WHERE run_id = ?');
+  const getProjectActiveStmt = db.prepare('SELECT is_active FROM projects WHERE name = ?');
+  const getProfileExistsForTemplateStmt = db.prepare('SELECT id FROM profiles WHERE id = ?');
 
   return {
     create(data) {
@@ -637,6 +640,30 @@ function createRunQueries(db) {
         return getByIdStmt.get(id);
       });
       return tx(data, pairs);
+    },
+
+    createRunFromTemplate(templateRunId) {
+      const tx = db.transaction(() => {
+        const templateTasks = getTemplateTasksStmt.all(templateRunId);
+        const validPairs = [];
+        for (const t of templateTasks) {
+          const proj = getProjectActiveStmt.get(t.project_name);
+          const prof = getProfileExistsForTemplateStmt.get(t.profile_id);
+          if (proj && proj.is_active && prof) {
+            validPairs.push(t);
+          }
+        }
+        if (validPairs.length === 0) throw new Error('template has no valid tasks');
+        const newRunId = uuidv4();
+        const templateRun = getByIdStmt.get(templateRunId);
+        const runName = templateRun ? `${templateRun.name} #${new Date().toISOString().slice(0, 10)}` : `Run ${new Date().toISOString()}`;
+        insert.run(newRunId, runName, 'pending', templateRun ? templateRun.parallel_limit : 2, validPairs.length, 0, 0, 0, null, null);
+        for (const pair of validPairs) {
+          insertTaskStmt.run(newRunId, pair.project_name, pair.profile_id);
+        }
+        return { runId: newRunId };
+      });
+      return tx();
     },
   };
 }
@@ -1093,7 +1120,7 @@ function createScheduledRunQueries(db) {
         for (const t of templateTasks) {
           const proj = getProjectActiveStmt.get(t.project_name);
           const prof = getProfileExistsForTemplateStmt.get(t.profile_id);
-          if (proj && prof) {
+          if (proj && proj.is_active && prof) {
             validPairs.push(t);
           }
         }

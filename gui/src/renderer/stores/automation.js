@@ -135,6 +135,12 @@ export const useAutomationStore = defineStore('automation', () => {
     await fetchSchedules();
   }
 
+  async function triggerSchedule(id) {
+    const { data } = await client.post(`/api/schedules/${encodeURIComponent(id)}/trigger-now`);
+    await fetchSchedules();
+    return data;
+  }
+
   async function fetchMissed() {
     const { data } = await client.get('/api/schedules/missed');
     missedRuns.value = data.items || [];
@@ -158,6 +164,6 @@ export const useAutomationStore = defineStore('automation', () => {
     matrix, projects, profiles, runs, currentRun, schedules, missedRuns, loading, error,
     fetchMatrix, updateMatrix, createRun, fetchRuns, fetchRun,
     startRun, cancelRun, retryRun, duplicateRun, fetchProjects, syncProjects, deleteProject, updateProject,
-    fetchSchedules, createSchedule, updateSchedule, deleteSchedule, fetchMissed, executeMissed, dismissMissed,
+    fetchSchedules, createSchedule, updateSchedule, deleteSchedule, fetchMissed, executeMissed, dismissMissed, triggerSchedule,
   };
 });

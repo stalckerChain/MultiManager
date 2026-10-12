@@ -295,7 +295,11 @@
       "5": "Fri",
       "6": "Sat"
     },
-    "templateHasNoTasks": "Template has no valid tasks"
+    "templateHasNoTasks": "Template has no valid tasks",
+    "triggerRun": "Start",
+    "triggerSuccess": "Manual run created: {{id}}",
+    "triggerInactive": "Schedule is inactive",
+    "triggerNoTasks": "Template has no valid tasks"
   },
   "confirmDelete": {
     "ok": "OK",

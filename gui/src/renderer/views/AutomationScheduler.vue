@@ -23,6 +23,14 @@
         </template>
         <template v-else-if="column.dataIndex === 'actions'">
           <a-space>
+            <a-button
+              size="small"
+              :loading="isTriggering(record.id)"
+              @click="handleTrigger(record)"
+            >
+              <PlayCircleOutlined />
+              {{ t('automation.triggerRun') }}
+            </a-button>
             <a-button size="small" @click="openEdit(record)">{{ t('common.save') }}</a-button>
             <a-popconfirm :title="t('automation.confirmDeleteSchedule')" @confirm="handleDelete(record.id)">
               <a-button size="small" danger>{{ t('common.delete') }}</a-button>
@@ -60,14 +68,17 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { useTranslation } from 'i18next-vue';
 import { message } from 'ant-design-vue';
+import { PlayCircleOutlined } from '@ant-design/icons-vue';
 import { useAutomationStore } from '../stores/automation.js';
 import client from '../api/client.js';
 import { formatLocalDateTime } from '../utils/dateTime.js';
 
 const { t } = useTranslation();
 const store = useAutomationStore();
+const router = useRouter();
 
 const showEdit = ref(false);
 const editId = ref(null);
@@ -77,6 +88,7 @@ const editDays = ref([]);
 const editLimit = ref(2);
 const editTotalTasks = ref(0);
 const globalDefaultLimit = ref(2);
+const triggeringIds = ref([]);
 
 const daysOptions = computed(() => [0,1,2,3,4,5,6].map(d => ({ label: t(`automation.days.${d}`), value: d })));
 
@@ -133,6 +145,27 @@ async function toggleActive(record, checked) {
   try {
     await store.updateSchedule(record.id, { is_active: checked });
   } catch (e) { message.error(e.message); }
+}
+
+function isTriggering(id) {
+  return triggeringIds.value.includes(id);
+}
+
+async function handleTrigger(record) {
+  if (isTriggering(record.id)) return;
+  triggeringIds.value.push(record.id);
+  try {
+    const data = await store.triggerSchedule(record.id);
+    const shortId = String(data.run_id || '').slice(0, 8);
+    message.success(t('automation.triggerSuccess', { id: shortId }));
+    router.push('/automation/runs');
+  } catch (e) {
+    if (e.code === 'SCHEDULE_INACTIVE') message.error(t('automation.triggerInactive'));
+    else if (e.code === 'INVALID_TEMPLATE') message.error(t('automation.triggerNoTasks'));
+    else message.error(e.message);
+  } finally {
+    triggeringIds.value = triggeringIds.value.filter(x => x !== record.id);
+  }
 }
 
 function formatNextRun(record) {

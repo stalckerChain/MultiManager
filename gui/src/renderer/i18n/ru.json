@@ -295,7 +295,11 @@
       "5": "Пт",
       "6": "Сб"
     },
-    "templateHasNoTasks": "Шаблон не содержит валидных задач"
+    "templateHasNoTasks": "Шаблон не содержит валидных задач",
+    "triggerRun": "Старт",
+    "triggerSuccess": "Ручной запуск создан: {{id}}",
+    "triggerInactive": "Расписание выключено",
+    "triggerNoTasks": "В шаблоне нет валидных задач"
   },
   "confirmDelete": {
     "ok": "OK",

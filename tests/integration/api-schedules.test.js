@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, beforeAll, afterAll } from 'vitest';
+import express from 'express';
+import request from 'supertest';
 import Database from 'better-sqlite3';
 import { createTables } from '../../src/db/schema';
 import { createScheduleQueries, createScheduledRunQueries, createRunQueries, createProjectQueries, createProfileQueries } from '../../src/db/queries';
@@ -189,5 +191,223 @@ describe('Schedules — update tasks from matrix (TASK)', () => {
     expect(sq.getById(r.schedule.id).total_tasks).toBe(1);
     const tasks = db.prepare('SELECT project_name, profile_id FROM run_tasks WHERE run_id = ?').all(r.templateRunId);
     expect(tasks).toEqual([{ project_name: 'proj1', profile_id: 'p1' }]);
+  });
+});
+
+describe('POST /api/schedules/:id/trigger-now', () => {
+  let db, app, sq, srq, runQ;
+  let launchCalls;
+  let originalLaunchRun;
+
+  beforeAll(() => {
+    // Router resolves modules via native require (CJS) — use the same resolution
+    // so the router's getDatabase() sees the initialized singleton.
+    const { initDatabase } = require('../../src/db');
+    const { createSchedulesRouter } = require('../../src/api/schedules.js');
+    const launcher = require('../../src/executor/launcher');
+    originalLaunchRun = launcher.launchRun;
+    launchCalls = [];
+    launcher.launchRun = (runId, opts) => {
+      launchCalls.push({ runId, opts });
+      return Promise.resolve({ status: 'started' });
+    };
+
+    db = initDatabase();
+    db.pragma('foreign_keys = ON');
+    const projQ = createProjectQueries(db);
+    projQ.sync([{ name: 'proj1', display_name: 'Proj1' }, { name: 'proj2', display_name: 'Proj2' }]);
+    db.prepare(`INSERT INTO profiles (id, number, name, fingerprint_seed, platform, user_agent, screen_resolution, hardware_cores, hardware_memory) VALUES ('p1',1,'auto_001','s','windows','ua','1920x1080',4,8)`).run();
+    db.prepare(`INSERT INTO profiles (id, number, name, fingerprint_seed, platform, user_agent, screen_resolution, hardware_cores, hardware_memory) VALUES ('p2',2,'auto_002','s','windows','ua','1920x1080',4,8)`).run();
+    app = express();
+    app.use(express.json());
+    app.use('/api/schedules', createSchedulesRouter());
+    sq = createScheduleQueries(db);
+    srq = createScheduledRunQueries(db);
+    runQ = createRunQueries(db);
+  });
+
+  afterAll(() => {
+    const launcher = require('../../src/executor/launcher');
+    launcher.launchRun = originalLaunchRun;
+  });
+
+  beforeEach(() => {
+    launchCalls.length = 0;
+  });
+
+  function seedSchedule(pairs, opts = {}) {
+    return sq.createWithTemplate({
+      name: opts.name || 'S1',
+      time_of_day: '06:00',
+      days_of_week: [1],
+      parallel_limit: opts.parallel_limit || 3,
+      is_active: opts.is_active !== undefined ? opts.is_active : true,
+    }, pairs);
+  }
+
+  it('creates pending run with template tasks and leaves slots untouched', async () => {
+    const r = seedSchedule([{ project_name: 'proj1', profile_id: 'p1' }, { project_name: 'proj2', profile_id: 'p2' }]);
+    const slotIso = new Date(Date.now() + 86400000).toISOString();
+    srq.createFutureSlot(r.schedule.id, slotIso);
+    const slotsBefore = srq.getByScheduleId(r.schedule.id).map(s => ({ id: s.id, status: s.status, planned_start_at: s.planned_start_at }));
+    const nextBefore = sq.getById(r.schedule.id).next_scheduled_run;
+
+    const res = await request(app).post(`/api/schedules/${r.schedule.id}/trigger-now`);
+
+    expect(res.status).toBe(201);
+    expect(res.body.schedule_id).toBe(r.schedule.id);
+    expect(res.body.run_id).toBeTruthy();
+    const run = runQ.getById(res.body.run_id);
+    expect(run.name).toMatch(/^S1 #\d{4}-\d{2}-\d{2}$/);
+    expect(run.status).toBe('pending');
+    expect(run.parallel_limit).toBe(3);
+    expect(run.total_tasks).toBe(2);
+    const tasks = db.prepare('SELECT project_name, profile_id, status FROM run_tasks WHERE run_id = ? ORDER BY project_name, profile_id').all(res.body.run_id);
+    expect(tasks).toEqual([
+      { project_name: 'proj1', profile_id: 'p1', status: 'pending' },
+      { project_name: 'proj2', profile_id: 'p2', status: 'pending' },
+    ]);
+    // slots and nextRun unchanged
+    expect(srq.getByScheduleId(r.schedule.id).map(s => ({ id: s.id, status: s.status, planned_start_at: s.planned_start_at }))).toEqual(slotsBefore);
+    expect(sq.getById(r.schedule.id).next_scheduled_run).toEqual(nextBefore);
+    // launcher called with the created runId
+    expect(launchCalls).toHaveLength(1);
+    expect(launchCalls[0].runId).toBe(res.body.run_id);
+  });
+
+  it('repeat trigger creates a second run', async () => {
+    const r = seedSchedule([{ project_name: 'proj1', profile_id: 'p1' }]);
+    const first = await request(app).post(`/api/schedules/${r.schedule.id}/trigger-now`);
+    const second = await request(app).post(`/api/schedules/${r.schedule.id}/trigger-now`);
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(second.body.run_id).not.toBe(first.body.run_id);
+    expect(runQ.getById(second.body.run_id).total_tasks).toBe(1);
+    expect(launchCalls).toHaveLength(2);
+    expect(launchCalls[1].runId).toBe(second.body.run_id);
+  });
+
+  it('409 SCHEDULE_INACTIVE for inactive schedule', async () => {
+    const r = seedSchedule([{ project_name: 'proj1', profile_id: 'p1' }], { is_active: true });
+    sq.update(r.schedule.id, { is_active: false });
+    const res = await request(app).post(`/api/schedules/${r.schedule.id}/trigger-now`);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('SCHEDULE_INACTIVE');
+    expect(launchCalls).toHaveLength(0);
+  });
+
+  it('409 INVALID_TEMPLATE when template has no tasks', async () => {
+    const tmpl = runQ.create({ name: 'Empty', status: 'template', parallel_limit: 2 });
+    const sched = sq.create({ name: 'EmptySched', template_run_id: tmpl.id, time_of_day: '06:00', days_of_week: [1], is_active: true });
+    const res = await request(app).post(`/api/schedules/${sched.id}/trigger-now`);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('INVALID_TEMPLATE');
+    expect(launchCalls).toHaveLength(0);
+  });
+
+  it('409 INVALID_TEMPLATE when all template pairs are invalid', async () => {
+    db.prepare(`INSERT INTO projects (name, display_name, is_active) VALUES ('projInactive', 'ProjInactive', 0)`).run();
+    const r = seedSchedule([{ project_name: 'projInactive', profile_id: 'p1' }], { name: 'Broken' });
+    const res = await request(app).post(`/api/schedules/${r.schedule.id}/trigger-now`);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('INVALID_TEMPLATE');
+    expect(launchCalls).toHaveLength(0);
+  });
+
+  it('404 when template run does not exist', async () => {
+    const r = seedSchedule([{ project_name: 'proj1', profile_id: 'p1' }]);
+    db.pragma('foreign_keys = OFF');
+    db.prepare('DELETE FROM runs WHERE id = ?').run(r.templateRunId);
+    db.pragma('foreign_keys = ON');
+    const res = await request(app).post(`/api/schedules/${r.schedule.id}/trigger-now`);
+    expect(res.status).toBe(404);
+    expect(launchCalls).toHaveLength(0);
+  });
+
+  it('404 for unknown schedule id', async () => {
+    const res = await request(app).post('/api/schedules/no-such-schedule/trigger-now');
+    expect(res.status).toBe(404);
+    expect(launchCalls).toHaveLength(0);
+  });
+});
+
+describe('execute missed excludes inactive projects', () => {
+  let db, app, sq, srq, runQ;
+  let launchCalls;
+  let originalLaunchRun;
+
+  beforeAll(() => {
+    const { initDatabase } = require('../../src/db');
+    const { createSchedulesRouter } = require('../../src/api/schedules.js');
+    const launcher = require('../../src/executor/launcher');
+    originalLaunchRun = launcher.launchRun;
+    launchCalls = [];
+    launcher.launchRun = (runId) => {
+      launchCalls.push(runId);
+      return Promise.resolve({ status: 'started' });
+    };
+
+    db = initDatabase();
+    db.pragma('foreign_keys = ON');
+    const projQ = createProjectQueries(db);
+    projQ.sync([{ name: 'proj1', display_name: 'Proj1' }, { name: 'proj2', display_name: 'Proj2' }]);
+    db.prepare(`INSERT OR IGNORE INTO profiles (id, number, name, fingerprint_seed, platform, user_agent, screen_resolution, hardware_cores, hardware_memory) VALUES ('p1',1,'auto_001','s','windows','ua','1920x1080',4,8)`).run();
+    db.prepare(`INSERT OR IGNORE INTO profiles (id, number, name, fingerprint_seed, platform, user_agent, screen_resolution, hardware_cores, hardware_memory) VALUES ('p2',2,'auto_002','s','windows','ua','1920x1080',4,8)`).run();
+    app = express();
+    app.use(express.json());
+    app.use('/api/schedules', createSchedulesRouter());
+    sq = createScheduleQueries(db);
+    srq = createScheduledRunQueries(db);
+    runQ = createRunQueries(db);
+  });
+
+  afterAll(() => {
+    const launcher = require('../../src/executor/launcher');
+    launcher.launchRun = originalLaunchRun;
+  });
+
+  beforeEach(() => {
+    launchCalls.length = 0;
+    db.prepare(`INSERT OR IGNORE INTO projects (name, display_name, is_active) VALUES ('projInactive', 'ProjInactive', 0)`).run();
+  });
+
+  function seed(pairs, opts = {}) {
+    return sq.createWithTemplate({
+      name: opts.name || 'S1',
+      time_of_day: '06:00',
+      days_of_week: [1],
+      parallel_limit: opts.parallel_limit || 3,
+      is_active: opts.is_active !== undefined ? opts.is_active : true,
+    }, pairs);
+  }
+
+  function createMissed(scheduleId) {
+    return srq.create({ schedule_id: scheduleId, planned_start_at: new Date(Date.now() - 86400000).toISOString(), status: 'missed' });
+  }
+
+  it('execute missed excludes tasks of inactive projects', async () => {
+    const r = seed([{ project_name: 'proj1', profile_id: 'p1' }, { project_name: 'projInactive', profile_id: 'p2' }], { name: 'MixedFix' });
+    const missed = createMissed(r.schedule.id);
+    const res = await request(app).post(`/api/schedules/${r.schedule.id}/runs/${missed.id}/execute`);
+    expect(res.status).toBe(200);
+    expect(res.body.run_id).toBeTruthy();
+    const run = runQ.getById(res.body.run_id);
+    expect(run.total_tasks).toBe(1);
+    const tasks = db.prepare('SELECT project_name, profile_id FROM run_tasks WHERE run_id = ?').all(res.body.run_id);
+    expect(tasks).toEqual([{ project_name: 'proj1', profile_id: 'p1' }]);
+    expect(srq.getById(missed.id).status).toBe('executed');
+  });
+
+  it('execute missed returns 409 INVALID_TEMPLATE when all template projects are inactive', async () => {
+    const r = seed([{ project_name: 'projInactive', profile_id: 'p1' }], { name: 'BrokenFix' });
+    const missed = createMissed(r.schedule.id);
+    const res = await request(app).post(`/api/schedules/${r.schedule.id}/runs/${missed.id}/execute`);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('INVALID_TEMPLATE');
+    // empty set behavior unchanged: slot reverted to missed with the template error
+    const slot = srq.getById(missed.id);
+    expect(slot.status).toBe('missed');
+    expect(slot.last_error).toMatch(/template has no valid tasks/);
+    expect(launchCalls).toHaveLength(0);
   });
 });

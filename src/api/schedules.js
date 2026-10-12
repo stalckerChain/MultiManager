@@ -264,6 +264,30 @@ function createRouter() {
     }
   });
 
+  router.post('/:id/trigger-now', (req, res) => {
+    const db = getDatabase();
+    const sq = createScheduleQueries(db);
+    const runQ = createRunQueries(db);
+    const schedule = sq.getByIdRaw(req.params.id);
+    if (!schedule) return res.status(404).json({ error: 'Schedule not found' });
+    if (!schedule.is_active) return res.status(409).json({ error: 'Schedule is inactive', code: 'SCHEDULE_INACTIVE' });
+    if (!runQ.getById(schedule.template_run_id)) return res.status(404).json({ error: 'Template run not found' });
+    try {
+      const { runId } = runQ.createRunFromTemplate(schedule.template_run_id);
+      // launch after commit
+      const { launchRun } = require('../executor/launcher');
+      launchRun(runId, { db }).catch(err => logger.error({ err: err.message }, 'Failed to launch triggered run'));
+      logger.info({ scheduleId: schedule.id, runId }, 'Schedule triggered manually');
+      res.status(201).json({ run_id: runId, schedule_id: schedule.id });
+    } catch (e) {
+      logger.error({ err: e.message }, 'Failed to trigger schedule');
+      if (e.message.includes('template has no valid tasks')) {
+        return res.status(409).json({ error: 'Template has no valid tasks', code: 'INVALID_TEMPLATE' });
+      }
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
   router.post('/:schedule_id/runs/:scheduled_run_id/execute', (req, res) => {
     const db = getDatabase();
     const srq = createScheduledRunQueries(db);

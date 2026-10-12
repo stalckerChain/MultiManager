@@ -295,7 +295,11 @@
       "5": "五",
       "6": "六"
     },
-    "templateHasNoTasks": "模板没有有效任务"
+    "templateHasNoTasks": "模板没有有效任务",
+    "triggerRun": "启动",
+    "triggerSuccess": "已手动创建运行：{{id}}",
+    "triggerInactive": "计划已停用",
+    "triggerNoTasks": "模板中没有有效任务"
   },
   "confirmDelete": {
     "ok": "确定",

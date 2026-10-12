@@ -1981,6 +1981,9 @@ Missed->processing->executed via template copy, then launch via RunExecutor. Onl
 ### POST /api/schedules/:schedule_id/runs/:scheduled_run_id/dismiss
 Missed->dismissed, returns { scheduled_run }.
 
+### POST /api/schedules/:id/trigger-now
+Manual out-of-schedule start ("Start" button in the schedule list). Empty body. Creates a pending run copying the template's valid tasks (active project + existing profile) and hands it to the executor after commit; name and parallel_limit follow the template mechanism. Scheduled/missed slots and nextRun are untouched: the manual run is independent of planned slots and a repeat start is always allowed (a new run each time). Returns 201 {run_id, schedule_id}. Errors: 404 schedule or template run not found; 409 {code:'SCHEDULE_INACTIVE'} schedule is off; 409 {code:'INVALID_TEMPLATE'} no valid tasks in template (all projects inactive / profiles deleted).
+
 Error format: { error, code?, scheduled_run? } with 400/404/409 handling. WebSocket events: scheduled_run_update and schedule_update.
 
 ## Batch account setup

@@ -1902,6 +1902,9 @@ Missed->processing->executed via template copy, then launch via RunExecutor. Onl
 ### POST /api/schedules/:schedule_id/runs/:scheduled_run_id/dismiss
 Missed->dismissed, returns { scheduled_run }.
 
+### POST /api/schedules/:id/trigger-now
+手动非计划启动（列表中的「启动」按钮）。请求体为空。创建 pending run，复制模板的有效任务（项目启用且配置文件存在），提交后交给 executor；名称与 parallel_limit 与模板机制一致。不动 scheduled/missed 槽位和 nextRun：手动 run 独立于计划槽位，重复启动总是允许（每次新 run）。返回 201 {run_id, schedule_id}。错误：404 计划或模板 run 不存在；409 {code:'SCHEDULE_INACTIVE'} 计划已停用；409 {code:'INVALID_TEMPLATE'} 模板中没有有效任务（所有项目未启用/配置文件已删除）。
+
 Error format: { error, code?, scheduled_run? } with 400/404/409 handling. WebSocket events: scheduled_run_update and schedule_update.
 
 ## 批量账户设置

@@ -2224,6 +2224,14 @@ GUI использует `status`, `stage`, необязательный `error`
 **Ответ (200):** `{scheduled_run}`  
 **Ответ (409):** если не `missed`.
 
+### POST /api/schedules/:id/trigger-now
+
+Ручной внеплановый старт расписания (кнопка «Старт» в списке). Тело пустое. Создаёт `pending` run копией валидных задач шаблона (активный проект + существующий профиль) и передаёт его в executor после коммита; имя и `parallel_limit` — как у шаблонного механизма. Слоты `scheduled_runs` (`scheduled`/`missed`) и `nextRun` расписания не трогаются: ручной run независим от плановых слотов, повторный старт разрешён всегда (каждый раз новый run).
+
+**Ответ (201):** `{run_id, schedule_id}`
+
+**Ошибки:** `404` — расписание или template run не найден; `409 {code:'SCHEDULE_INACTIVE'}` — расписание выключено; `409 {code:'INVALID_TEMPLATE'}` — в шаблоне нет валидных задач (все проекты неактивны/профили удалены).
+
 **Общие ошибки:** `400` валидация, `401` нет токена, `404` нет ресурса/несоответствие `schedule_id`, `409` недопустимый переход или `processing` при удалении. Тело ошибки `{error, code?, scheduled_run?}`. Все endpoint’ы за `authMiddleware`.
 
 **WebSocket `/ws?token=`:** события `scheduled_run_update` и `schedule_update` при каждом переходе state machine, создании/удалении слота, CRUD. GUI после connect/reconnect делает `GET /api/schedules` + `GET /api/schedules/missed` как full sync; отдельного polling нет. Форматы: `scheduled_run_update: {type, scheduled_run:{id,schedule_id,planned_start_at,status,actual_run_id,attempt_count,last_error,last_error_at,next_retry_at}}`, `schedule_update: {type, schedule:{id,name,template_run_id,time_of_day,days_of_week,is_active,parallel_limit,total_tasks,next_scheduled_run}}`.
