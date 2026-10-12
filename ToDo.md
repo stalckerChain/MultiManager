@@ -19,7 +19,7 @@
 - Файлы: `src/api/proxies.js`, `src/proxy/index.js`, `src/api/settings.js`, `gui/.../views/Proxies.vue`, `gui/.../stores/proxies.js`, `docs/API.md`.
 - Приёмка: 200 прокси не дают клиентского таймаута 30с; медленный прокси → `failed`, остальные проверяются; `parallel` меняется из настроек; stop останавливает.
 
-## ТЗ-3. Эндпоинт хранения данных stAuto0 (скоп profile_id → JSON) — согласовано
+## ТЗ-3. Эндпоинт хранения данных stAuto0 (скоп profile_id → JSON) — в работе, релиз v1.7.2 (см. TASK.md)
 - Нужно: stAuto0 хранит в MM произвольный JSON на профиль (последняя дата выполнения проекта, флаги разовых функций и т.п.). Внутрь JSON MM не лезет, разбирает сам stAuto0. Читает только stAuto0. Хранить долго.
 - Скоп: одна запись на профиль (`profile_id → JSON`), не `project+key`, не список ключей.
 - Операции (3, без LIST): `GET /api/internal/profile-data/:profileId` (один), `PUT /api/internal/profile-data/:profileId {value: json}` (перезапись целиком), `DELETE /api/internal/profile-data/:profileId`.
