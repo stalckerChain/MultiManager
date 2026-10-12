@@ -152,6 +152,13 @@ API_TOKEN=YOUR_SECRET_TOKEN PORT=3005 npm start
 | `npm run lint` | ESLint 检查 `src/` |
 | `npm run typecheck` | TypeScript 检查（不编译） |
 
+## Telegram 通知
+
+MM 可将自动化事件发送到 Telegram：错过的计划时段（聊天中直接带"执行 / 拒绝"按钮）、
+运行完成、任务失败和调度器错误。设置在 Settings → Automation：开关、来自 @BotFather
+的机器人令牌以及允许的 chat_id 列表。无令牌时模块关闭，不进行任何网络调用。
+完整指南 — [docs/TELEGRAM.md](docs/TELEGRAM.md)。
+
 ---
 
 ## AI 代理集成（API 指南）

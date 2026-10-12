@@ -62,6 +62,21 @@ router.get('/automation', (req, res) => {
   const defaultScheduleParallelLimit = readIntConfig(db, 'default_schedule_parallel_limit', 2, 20);
   const defaultScheduleMaxAttempts = readIntConfig(db, 'default_schedule_max_attempts', 3, 5);
 
+  const telegramEnabled = (configQueries.get('telegram_enabled') || '0') === '1';
+  const telegramHasToken = !!(configQueries.get('telegram_bot_token') || '').trim();
+  let telegramChatIds = [];
+  try {
+    const rawChatIds = configQueries.get('telegram_chat_ids');
+    if (rawChatIds) {
+      const parsed = JSON.parse(rawChatIds);
+      if (Array.isArray(parsed)) {
+        telegramChatIds = parsed.map((v) => String(v).trim()).filter((v) => /^-?\d+$/.test(v));
+      }
+    }
+  } catch (_e) {
+    telegramChatIds = [];
+  }
+
   let availableProjects = [];
   if (stAuto0Path) {
     const projectsDir = path.join(stAuto0Path, 'projects');
@@ -76,11 +91,11 @@ router.get('/automation', (req, res) => {
     }
   }
 
-  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, availableProjects });
+  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, availableProjects, telegramEnabled, telegramHasToken, telegramChatIds });
 });
 
 router.put('/automation', (req, res) => {
-  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts } = req.body;
+  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts, telegram_enabled, telegram_bot_token, telegram_chat_ids } = req.body;
   // support both naming conventions
   if (global_parallel_limit === undefined && parallelLimit !== undefined) global_parallel_limit = parallelLimit;
 
@@ -142,7 +157,54 @@ router.put('/automation', (req, res) => {
     configQueries.set(key, String(n));
   }
 
-  logger.info({ stAuto0Path, pythonPath, parallelLimit: newLimit }, 'Настройки автоматизации сохранены');
+  // --- Telegram-уведомления (ТЗ-4) ---
+  // Токен в ответах и логах не возвращается: GET отдаёт только telegramHasToken.
+  const telegramTouched = telegram_enabled !== undefined
+    || telegram_bot_token !== undefined
+    || telegram_chat_ids !== undefined;
+  let telegramEnabledStored = null;
+  if (telegram_enabled !== undefined) {
+    if (telegram_enabled === true || telegram_enabled === 1 || telegram_enabled === '1' || telegram_enabled === 'true') {
+      telegramEnabledStored = '1';
+    } else if (telegram_enabled === false || telegram_enabled === 0 || telegram_enabled === '0' || telegram_enabled === 'false') {
+      telegramEnabledStored = '0';
+    } else {
+      return res.status(400).json({ error: 'telegram_enabled must be 0/1 or boolean' });
+    }
+    configQueries.set('telegram_enabled', telegramEnabledStored);
+  }
+
+  if (telegram_bot_token !== undefined) {
+    if (telegram_bot_token === null || telegram_bot_token === '') {
+      configQueries.delete('telegram_bot_token');
+    } else if (typeof telegram_bot_token !== 'string' || !/^\d+:[\w-]+$/.test(telegram_bot_token.trim())) {
+      return res.status(400).json({ error: 'telegram_bot_token must match <digits>:<token>' });
+    } else {
+      configQueries.set('telegram_bot_token', telegram_bot_token.trim());
+    }
+  }
+
+  if (telegram_chat_ids !== undefined) {
+    if (!Array.isArray(telegram_chat_ids)) {
+      return res.status(400).json({ error: 'telegram_chat_ids must be an array of chat ids' });
+    }
+    const normalized = telegram_chat_ids.map((v) => String(v).trim());
+    if (normalized.some((v) => !/^-?\d+$/.test(v))) {
+      return res.status(400).json({ error: 'telegram_chat_ids must contain numeric chat ids' });
+    }
+    configQueries.set('telegram_chat_ids', JSON.stringify(normalized));
+  }
+
+  logger.info({ stAuto0Path, pythonPath, parallelLimit: newLimit, telegramEnabled: telegramEnabledStored, telegramChatIds: Array.isArray(telegram_chat_ids) ? telegram_chat_ids.length : null }, 'Настройки автоматизации сохранены');
+
+  // Настройки Telegram применяются без перезапуска Core: перечитываем конфиг
+  // и перезапускаем long polling (при выключении/удалении токена — тихий стоп).
+  if (telegramTouched) {
+    try {
+      require('../notify/telegram').reload();
+    } catch (_e) { /* ignore */ }
+  }
+
   res.json({ status: 'success', syncResult: { added: 0, removed: 0, total: 0 } });
 });
 

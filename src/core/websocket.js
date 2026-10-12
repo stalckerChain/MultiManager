@@ -3,6 +3,7 @@ const { logger } = require('../logger');
 
 let wss = null;
 const clients = new Set();
+const subscribers = new Set();
 
 function getToken() {
   return require('../api/auth').getToken();
@@ -44,6 +45,21 @@ function broadcast(data) {
       client.send(msg);
     }
   }
+  // In-process подписчики (например, модуль notify/telegram). WS-клиентам
+  // ничего дополнительно не уходит — подписчик только читает события.
+  for (const fn of subscribers) {
+    try {
+      fn(data);
+    } catch (_e) { /* подписчик не должен ронять broadcast */ }
+  }
+}
+
+function onBroadcast(fn) {
+  if (typeof fn === 'function') subscribers.add(fn);
+}
+
+function offBroadcast(fn) {
+  subscribers.delete(fn);
 }
 
 function closeAllWebSocketClients() {
@@ -65,4 +81,4 @@ function broadcastLog(profileId, level, message) {
   broadcast({ type: 'log', profileId, level, message, timestamp: Date.now() });
 }
 
-module.exports = { setupWebSocket, broadcast, broadcastStatus, broadcastLog, closeAllWebSocketClients };
+module.exports = { setupWebSocket, broadcast, broadcastStatus, broadcastLog, closeAllWebSocketClients, onBroadcast, offBroadcast };

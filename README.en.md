@@ -154,6 +154,14 @@ API_TOKEN=YOUR_SECRET_TOKEN PORT=3005 npm start
 | `npm run lint` | ESLint check on `src/` |
 | `npm run typecheck` | TypeScript check without compilation |
 
+## Telegram Notifications
+
+MM can deliver automation events to Telegram: missed schedule slots (with Execute /
+Dismiss buttons right in the chat), finished runs, task failures and scheduler errors.
+Setup lives in Settings → Automation: a toggle, a bot token from @BotFather, and the
+list of allowed chat ids. Without a token the module is disabled and makes no network
+calls. Full guide — [docs/TELEGRAM.md](docs/TELEGRAM.md).
+
 ---
 
 ## AI Agent Integration (API Guide)

@@ -135,6 +135,11 @@ function createRunsRouter(opts = {}) {
         getRunTasks().updateStatus(task.id, 'failed');
       }
     }
+    // Отмена не делает broadcast — единственное место, где уведомление о
+    // финальном статусе run уходит прямым вызовом notify (подписчик читателей).
+    try {
+      require('../notify/telegram').notify({ type: 'run_task_update', run_id: req.params.id });
+    } catch (_e) { /* ignore */ }
     res.json({ status: 'cancelled', run_id: req.params.id });
   });
 

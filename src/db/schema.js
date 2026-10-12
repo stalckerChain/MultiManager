@@ -340,6 +340,7 @@ function migrateTables(db) {
   ensureSchedulerSchema(db);
   ensureProxyCheckParallelDefault(db);
   ensureDefaultCreationLimitsDefaults(db);
+  ensureTelegramDefaults(db);
 }
 
 function hasStatusInCheck(sql, status) {
@@ -575,6 +576,16 @@ function ensureProxyCheckParallelDefault(db) {
     const row = db.prepare("SELECT value FROM system_config WHERE key='proxy_check_parallel'").get();
     if (!row) {
       db.prepare("INSERT OR IGNORE INTO system_config (key, value) VALUES ('proxy_check_parallel','5')").run();
+    }
+  } catch (_e) { /* ignore */ }
+}
+
+// Токен Telegram-бота не сидится: пустой токен = модуль выключен.
+function ensureTelegramDefaults(db) {
+  try {
+    const row = db.prepare("SELECT value FROM system_config WHERE key='telegram_enabled'").get();
+    if (!row) {
+      db.prepare("INSERT OR IGNORE INTO system_config (key, value) VALUES ('telegram_enabled','0')").run();
     }
   } catch (_e) { /* ignore */ }
 }

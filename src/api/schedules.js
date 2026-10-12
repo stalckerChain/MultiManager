@@ -43,6 +43,90 @@ function broadcastScheduledRun(run) {
   try { broadcast({ type: 'scheduled_run_update', scheduled_run: c }); } catch (_e) { /* ignore */ }
 }
 
+// Создаёт следующий будущий слот расписания, если его нет и расписание активно.
+function ensureNextFutureSlot(db, scheduleId) {
+  const srq = createScheduledRunQueries(db);
+  const sq = createScheduleQueries(db);
+  if (srq.hasFutureSlot(scheduleId)) return;
+  const schedule = sq.getByIdRaw(scheduleId);
+  if (!schedule || !schedule.is_active) return;
+  const { computeNextSlot } = require('../scheduler');
+  const enriched = sq.getById(scheduleId);
+  const next = computeNextSlot(new Date(), enriched.time_of_day, enriched.days_of_week);
+  if (!next) return;
+  const created = srq.createFutureSlot(scheduleId, next.toISOString());
+  if (created) broadcastScheduledRun(created);
+}
+
+// Общая логика выполнения missed-слота: используется и HTTP-эндпоинтом
+// execute, и inline-кнопкой Telegram (единый источник истины, без Self-HTTP).
+// Возвращает { ok, runId, scheduledRun } либо { error, status, code?, scheduledRun? }.
+function executeMissedRun(db, scheduleId, scheduledRunId) {
+  const srq = createScheduledRunQueries(db);
+  const sq = createScheduleQueries(db);
+  const scheduled = srq.getById(scheduledRunId);
+  if (!scheduled || scheduled.schedule_id !== scheduleId) {
+    return { error: 'Scheduled run not found', status: 404 };
+  }
+  if (scheduled.status !== 'missed') {
+    return { error: 'Only missed runs can be executed', status: 409, code: 'INVALID_STATUS', scheduledRun: scheduled };
+  }
+
+  const schedule = sq.getByIdRaw(scheduleId);
+  if (!schedule) return { error: 'Schedule not found', status: 404 };
+
+  // Claim missed -> processing (without retry count change)
+  const claimed = srq.executeMissedToProcessing(scheduledRunId);
+  if (!claimed) {
+    return { error: 'Cannot execute', status: 409, code: 'INVALID_STATUS', scheduledRun: srq.getById(scheduledRunId) };
+  }
+  broadcastScheduledRun(claimed);
+
+  try {
+    const result = srq.createRunFromTemplateAtomically(scheduledRunId, schedule.template_run_id);
+    broadcastScheduledRun(result.scheduledRun);
+    // launch after commit
+    const { launchRun } = require('../executor/launcher');
+    launchRun(result.runId, { db }).catch(err => logger.error({ err: err.message, runId: result.runId }, 'Failed to launch missed run'));
+    ensureNextFutureSlot(db, scheduleId);
+    return { ok: true, scheduledRun: result.scheduledRun, runId: result.runId };
+  } catch (err) {
+    const msg = err.message || String(err);
+    const updated = srq.revertToMissed(scheduledRunId, msg);
+    broadcastScheduledRun(updated);
+    if (msg.includes('template has no valid tasks') || msg.includes('not found')) {
+      return { error: msg, status: 409, code: 'INVALID_TEMPLATE', scheduledRun: updated };
+    }
+    return { error: msg, status: 500, scheduledRun: updated };
+  }
+}
+
+// Общая логика отклонения missed-слота (HTTP-эндпоинт dismiss и кнопка Telegram).
+// Возвращает { ok, scheduledRun } либо { error, status, code?, scheduledRun? }.
+function dismissMissedRun(db, scheduleId, scheduledRunId) {
+  const srq = createScheduledRunQueries(db);
+  const scheduled = srq.getById(scheduledRunId);
+  if (!scheduled || scheduled.schedule_id !== scheduleId) {
+    return { error: 'Scheduled run not found', status: 404 };
+  }
+  if (scheduled.status !== 'missed') {
+    return { error: 'Only missed runs can be dismissed', status: 409, code: 'INVALID_STATUS', scheduledRun: scheduled };
+  }
+  const dismissed = srq.dismiss(scheduledRunId);
+  if (!dismissed) {
+    return { error: 'Cannot dismiss', status: 409, scheduledRun: srq.getById(scheduledRunId) };
+  }
+  broadcastScheduledRun(dismissed);
+  return { ok: true, scheduledRun: dismissed };
+}
+
+function sendScheduledRunError(res, result) {
+  const body = { error: result.error };
+  if (result.code) body.code = result.code;
+  if (result.scheduledRun) body.scheduled_run = result.scheduledRun;
+  return res.status(result.status).json(body);
+}
+
 function validateScheduleCreate(body) {
   const { name, time_of_day, days_of_week, is_active, parallel_limit, pairs, template_run_id } = body;
   if (!name || typeof name !== 'string' || name.trim().length === 0) return 'name is required';
@@ -291,64 +375,19 @@ function createRouter() {
 
   router.post('/:schedule_id/runs/:scheduled_run_id/execute', (req, res) => {
     const db = getDatabase();
-    const srq = createScheduledRunQueries(db);
-    const sq = createScheduleQueries(db);
-    const { schedule_id, scheduled_run_id } = req.params;
-    const scheduled = srq.getById(scheduled_run_id);
-    if (!scheduled || scheduled.schedule_id !== schedule_id) return res.status(404).json({ error: 'Scheduled run not found' });
-    if (scheduled.status !== 'missed') return res.status(409).json({ error: 'Only missed runs can be executed', code: 'INVALID_STATUS', scheduled_run: scheduled });
-
-    const schedule = sq.getByIdRaw(schedule_id);
-    if (!schedule) return res.status(404).json({ error: 'Schedule not found' });
-
-    // Claim missed -> processing (without retry count change)
-    const claimed = srq.executeMissedToProcessing(scheduled_run_id);
-    if (!claimed) return res.status(409).json({ error: 'Cannot execute', code: 'INVALID_STATUS', scheduled_run: srq.getById(scheduled_run_id) });
-    broadcastScheduledRun(claimed);
-
-    try {
-      const result = srq.createRunFromTemplateAtomically(scheduled_run_id, schedule.template_run_id);
-      broadcastScheduledRun(result.scheduledRun);
-      // launch after commit
-      const { launchRun } = require('../executor/launcher');
-      launchRun(result.runId, { db }).catch(err => logger.error({ err: err.message }, 'Failed to launch missed run'));
-      // ensure next slot
-      const { computeNextSlot } = require('../scheduler');
-      if (!srq.hasFutureSlot(schedule_id) && schedule.is_active) {
-        const enriched = sq.getById(schedule_id);
-        const next = computeNextSlot(new Date(), enriched.time_of_day, enriched.days_of_week);
-        if (next) {
-          const iso = next.toISOString();
-          const created = srq.createFutureSlot(schedule_id, iso);
-          if (created) broadcastScheduledRun(created);
-        }
-      }
-      res.json({ scheduled_run: result.scheduledRun, run_id: result.runId });
-    } catch (err) {
-      const msg = err.message || String(err);
-      const updated = srq.revertToMissed(scheduled_run_id, msg);
-      broadcastScheduledRun(updated);
-      if (msg.includes('template has no valid tasks') || msg.includes('not found')) {
-        return res.status(409).json({ error: msg, code: 'INVALID_TEMPLATE', scheduled_run: updated });
-      }
-      return res.status(500).json({ error: msg, scheduled_run: updated });
-    }
+    const result = executeMissedRun(db, req.params.schedule_id, req.params.scheduled_run_id);
+    if (!result.ok) return sendScheduledRunError(res, result);
+    res.json({ scheduled_run: result.scheduledRun, run_id: result.runId });
   });
 
   router.post('/:schedule_id/runs/:scheduled_run_id/dismiss', (req, res) => {
     const db = getDatabase();
-    const srq = createScheduledRunQueries(db);
-    const { schedule_id, scheduled_run_id } = req.params;
-    const scheduled = srq.getById(scheduled_run_id);
-    if (!scheduled || scheduled.schedule_id !== schedule_id) return res.status(404).json({ error: 'Scheduled run not found' });
-    if (scheduled.status !== 'missed') return res.status(409).json({ error: 'Only missed runs can be dismissed', code: 'INVALID_STATUS', scheduled_run: scheduled });
-    const dismissed = srq.dismiss(scheduled_run_id);
-    if (!dismissed) return res.status(409).json({ error: 'Cannot dismiss', scheduled_run: srq.getById(scheduled_run_id) });
-    broadcastScheduledRun(dismissed);
-    res.json({ scheduled_run: dismissed });
+    const result = dismissMissedRun(db, req.params.schedule_id, req.params.scheduled_run_id);
+    if (!result.ok) return sendScheduledRunError(res, result);
+    res.json({ scheduled_run: result.scheduledRun });
   });
 
   return router;
 }
 
-module.exports = { createSchedulesRouter: createRouter, getPairsStructureError, validatePairsRefs, validateScheduleCreate, isValidTimeOfDay, isValidDays };
+module.exports = { createSchedulesRouter: createRouter, getPairsStructureError, validatePairsRefs, validateScheduleCreate, isValidTimeOfDay, isValidDays, executeMissedRun, dismissMissedRun };

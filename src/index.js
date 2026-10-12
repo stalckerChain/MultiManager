@@ -72,6 +72,15 @@ try {
   logger.error({ err: err.message }, 'Scheduler initialization error');
 }
 
+// Telegram notify (ТЗ-4): long polling после scheduler, тем же паттерном —
+// любая ошибка только в лог, Core работает дальше. Без токена модуль молча
+// выключен (ни одного сетевого вызова).
+try {
+  require('./notify/telegram').start(db);
+} catch (err) {
+  logger.error({ err: err.message }, 'Telegram notify initialization error — notifications disabled until restart');
+}
+
 const server = http.createServer(app);
 setupWebSocket(server);
 
@@ -82,6 +91,7 @@ server.listen(port, '127.0.0.1', () => {
 
 function shutdown() {
   try { require('./scheduler').stop(); } catch (_e) { /* ignore */ }
+  try { require('./notify/telegram').stop(); } catch (_e) { /* ignore */ }
   try { server.close(); } catch (_e) { /* ignore */ }
 }
 process.on('SIGTERM', shutdown);

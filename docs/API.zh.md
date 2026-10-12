@@ -1432,7 +1432,7 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 - `stAuto0Path`: `~/AI/stAuto0`（Windows 上为 `C:\Users\<user>\AI\stAuto0`）
 - `pythonPath`: `~/AI/stAuto0/venv/Scripts/python.exe`（Windows 上）
 
-**响应 (200)：**
+**响应 (200):**
 ```json
 {
   "stAuto0Path": "C:\\Automation",
@@ -1442,7 +1442,10 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
   "defaultRunParallelLimit": 2,
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
-  "availableProjects": ["example_project", "another_project", ...]
+  "availableProjects": ["example_project", "another_project", ...],
+  "telegramEnabled": false,
+  "telegramHasToken": false,
+  "telegramChatIds": []
 }
 ```
 
@@ -1454,6 +1457,12 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 创建默认值（`system_config`）：新任务并行限制（1..20，默认 2）、新计划并行限制
 （1..20，默认 2）、计划运行最大重试次数（1..5，默认 3）。**仅应用于新实体；
 现有 runs/schedules/scheduled_runs 不会重新计算。** 配置中的空值或无效值回退到默认值。
+
+`telegramEnabled`、`telegramHasToken`、`telegramChatIds` — Telegram 通知状态
+（`system_config.telegram_enabled`、`telegram_bot_token`、`telegram_chat_ids`）。
+令牌本身**不会返回** — 仅返回 `telegramHasToken` 标志。`telegramChatIds` 为允许的
+chat_id 数组。设置与行为详情见 `TELEGRAM.md`。**无令牌时模块关闭：无网络调用，
+Core 正常工作。**
 
 ---
 
@@ -1470,7 +1479,10 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
   "proxy_check_parallel": 5,
   "default_run_parallel_limit": 4,
   "default_schedule_parallel_limit": 4,
-  "default_schedule_max_attempts": 3
+  "default_schedule_max_attempts": 3,
+  "telegram_enabled": true,
+  "telegram_bot_token": "123456789:AA...",
+  "telegram_chat_ids": ["123456789", "-1001234567890"]
 }
 ```
 
@@ -1480,13 +1492,50 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 
 三个创建默认值字段**仅应用于新的**任务、计划及其运行尝试；现有实体不受影响。
 
+Telegram 字段（各自独立可选）：
+- `telegram_enabled` — `0/1` 或布尔值；其他值 → `400`。
+- `telegram_bot_token` — 格式为 `<digits>:<token>` 的字符串（否则 `400`）。空字符串或
+  `null` 删除已保存的令牌。请求中省略该字段**不会**覆盖已保存的令牌（GUI 仅在输入新令牌时
+  发送）。令牌绝不会通过 GET 返回，也不会写入日志。
+- `telegram_chat_ids` — 数字 chat_id 数组（字符串或数字；否则 `400`）。空数组 = 不向任何人发送。
+
+Telegram 设置更改无需重启 Core 即生效。
+
 **响应 (200)：**
 ```json
 {
   "status": "success",
-  "syncResult": { "added": 2, "removed": 0, "total": 5 }
+  "syncResult": { "added": 0, "removed": 0, "total": 0 }
 }
 ```
+
+---
+
+## Telegram 监控（自动化 TG 客户端）
+
+当 `telegram_enabled=1` 且设置了机器人令牌时，Core 会将自动化事件发送到 Telegram。
+模块使用 long polling（不使用 webhook 和入站端口），并且是事件的**只读**订阅者：
+调度器行为、`execute/dismiss` 以及 WS-GUI 广播均不变。
+
+**推送的事件：**
+
+| 事件 | 内容 |
+|------|------|
+| 错过的时段（`missed`） | 计划名称、本地时间格式的时段时间 + inline 按钮"执行 / 拒绝"。一个时段 — 一条消息。 |
+| 运行完成 | run 名称、状态（completed/partial/cancelled）、success/failed/total 计数。 |
+| 任务失败 | 项目、配置文件、`error_message`（截断至约 500 字符）。 |
+| 调度器失败 | 计划名称、时段、启动错误。 |
+
+**按钮与 `callback_data`：**
+- `exec:<schedule_id>:<run_id>` — 执行与 `POST /api/schedules/:sid/runs/:rid/execute` 相同的操作；
+- `dismiss:<schedule_id>:<run_id>` — 与 `POST /api/schedules/:sid/runs/:rid/dismiss` 相同。
+
+按下按钮后按钮消失，结果追加到消息中。机密信息（令牌、密码、代理凭据）绝不会进入消息文本或日志。
+
+**允许列表：** 通知、命令和按钮点击仅对 `telegram_chat_ids` 中的 chat_id 处理；
+其他聊天将被忽略（日志记录不含内容）。
+
+**机器人命令：** `/status` — runs/schedules/missed 计数。仅允许列表中的聊天可用。
 
 ---
 

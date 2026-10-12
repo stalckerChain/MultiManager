@@ -1520,7 +1520,10 @@ If paths are not configured in the database, default values are used:
   "defaultRunParallelLimit": 2,
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
-  "availableProjects": ["example_project", "another_project", ...]
+  "availableProjects": ["example_project", "another_project", ...],
+  "telegramEnabled": false,
+  "telegramHasToken": false,
+  "telegramChatIds": []
 }
 ```
 
@@ -1534,6 +1537,12 @@ creation defaults (`system_config`): parallel limit for new runs (1..20, default
 schedules (1..20, default 2), and maximum retry attempts for a scheduled run (1..5,
 default 3). **Applied to new entities only; existing runs/schedules/scheduled_runs are
 not recalculated.** An empty or invalid value in the config falls back to the default.
+
+`telegramEnabled`, `telegramHasToken`, `telegramChatIds` — state of Telegram notifications
+(`system_config.telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids`). The token
+itself is **not returned** — only the `telegramHasToken` flag. `telegramChatIds` is the
+array of allowed chat ids. Setup and behavior details — see `TELEGRAM.md`.
+**Without a token the module is disabled: no network calls, Core works as usual.**
 
 ---
 
@@ -1550,7 +1559,10 @@ Update automation settings (paths, parallelLimit, proxy_check_parallel). If path
   "proxy_check_parallel": 5,
   "default_run_parallel_limit": 4,
   "default_schedule_parallel_limit": 4,
-  "default_schedule_max_attempts": 3
+  "default_schedule_max_attempts": 3,
+  "telegram_enabled": true,
+  "telegram_bot_token": "123456789:AA...",
+  "telegram_chat_ids": ["123456789", "-1001234567890"]
 }
 ```
 
@@ -1561,13 +1573,54 @@ Likewise `default_run_parallel_limit`/`default_schedule_parallel_limit` outside 
 The three creation-default fields are applied to **new** runs, schedules and their run
 attempts only; existing entities are not changed.
 
+Telegram fields (each independently optional):
+- `telegram_enabled` — `0/1` or boolean; anything else → `400`.
+- `telegram_bot_token` — string of the form `<digits>:<token>` (otherwise `400`). An empty
+  string or `null` deletes the stored token. Omitting the field does **not** overwrite the
+  stored token (the GUI sends a token only when a new one is entered). The token is never
+  returned by GET and never written to logs.
+- `telegram_chat_ids` — array of numeric chat ids (strings or numbers; otherwise `400`).
+  An empty array = send to nobody.
+
+Telegram setting changes take effect without a Core restart.
+
 **Response (200):**
 ```json
 {
   "status": "success",
-  "syncResult": { "added": 2, "removed": 0, "total": 5 }
+  "syncResult": { "added": 0, "removed": 0, "total": 0 }
 }
 ```
+
+---
+
+## Telegram monitoring (automation TG client)
+
+Core sends automation events to Telegram when `telegram_enabled=1` and a bot token is set.
+The module uses long polling (no webhook, no inbound ports) and is a **read-only** event
+subscriber: scheduler behavior, `execute/dismiss`, and the WS-GUI broadcast are unchanged.
+
+**Events delivered:**
+
+| Event | Content |
+|-------|---------|
+| Missed slot (`missed`) | Schedule name, slot time in local time + inline "Execute / Dismiss" buttons. One slot — one message. |
+| Run finished | Run name, status (completed/partial/cancelled), success/failed/total counts. |
+| Task failed | Project, profile, `error_message` (truncated to ~500 characters). |
+| Scheduler failed | Schedule name, slot, launch error. |
+
+**Buttons and `callback_data`:**
+- `exec:<schedule_id>:<run_id>` — performs the same operation as `POST /api/schedules/:sid/runs/:rid/execute`;
+- `dismiss:<schedule_id>:<run_id>` — same as `POST /api/schedules/:sid/runs/:rid/dismiss`.
+
+After a button press the buttons disappear and the outcome is appended to the message.
+Secrets (tokens, passwords, proxy credentials) never reach message texts or logs.
+
+**Allowlist:** notifications, commands, and button presses are processed only for chat ids
+from `telegram_chat_ids`; foreign chats are ignored (logged without content).
+
+**Bot commands:** `/status` — runs/schedules/missed counters. Available only to allowlisted
+chats.
 
 ---
 

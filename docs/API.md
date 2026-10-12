@@ -1614,7 +1614,10 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "defaultRunParallelLimit": 2,
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
-  "availableProjects": ["example_project", "another_project", ...]
+  "availableProjects": ["example_project", "another_project", ...],
+  "telegramEnabled": false,
+  "telegramHasToken": false,
+  "telegramChatIds": []
 }
 ```
 
@@ -1629,6 +1632,12 @@ an array of strings", "code": "BAD_REQUEST" }`.
 попыток запуска расписания при сбое (1..5, по умолчанию 3). **Применяются только к новым
 сущностям; существующие runs/schedules/scheduled_runs не пересчитываются.** Пустое или
 некорректное значение в конфиге откатывается к дефолту.
+
+`telegramEnabled`, `telegramHasToken`, `telegramChatIds` — состояние Telegram-уведомлений
+(`system_config.telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids`). Сам токен
+в ответ **не возвращается** — только признак `telegramHasToken`. `telegramChatIds` —
+массив разрешённых chat_id. Подробности настройки и поведения — в `TELEGRAM.md`.
+**Без токена модуль выключен: сетевых вызовов нет, Core работает как обычно.**
 
 ---
 
@@ -1645,7 +1654,10 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "proxy_check_parallel": 5,
   "default_run_parallel_limit": 4,
   "default_schedule_parallel_limit": 4,
-  "default_schedule_max_attempts": 3
+  "default_schedule_max_attempts": 3,
+  "telegram_enabled": true,
+  "telegram_bot_token": "123456789:AA...",
+  "telegram_chat_ids": ["123456789", "-1001234567890"]
 }
 ```
 
@@ -1656,6 +1668,17 @@ an array of strings", "code": "BAD_REQUEST" }`.
 Три поля дефолтов создания применяются **только к новым** задачам, расписаниям и попыткам
 их запуска; существующие сущности не меняются.
 
+Telegram-поля (каждое независимо опционально):
+- `telegram_enabled` — `0/1` или boolean; иное значение → `400`.
+- `telegram_bot_token` — строка формата `<digits>:<token>` (иначе `400`). Пустая строка
+  или `null` удаляют сохранённый токен. Отсутствие поля в запросе сохранённый токен
+  **не затирает** (GUI отправляет токен только при вводе нового). Токен не возвращается
+  в GET и не пишется в логи.
+- `telegram_chat_ids` — массив числовых chat_id (строки или числа; иначе `400`).
+  Пустой массив = не отправляем никому.
+
+Изменения настроек Telegram применяются без перезапуска Core.
+
 **Ответ (200):**
 ```json
 {
@@ -1663,6 +1686,37 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "syncResult": { "added": 0, "removed": 0, "total": 0 }
 }
 ```
+
+---
+
+## Telegram-мониторинг (ТГ-клиент автоматизации)
+
+Core шлёт в Telegram события автоматизации, если `telegram_enabled=1` и задан токен бота.
+Модуль работает на long polling (webhook и входящие порты не используются) и является
+**только читателем** событий: поведение шедулера, `execute/dismiss` и broadcast для
+WS-GUI не меняются.
+
+**Приходящие события:**
+
+| Событие | Содержание |
+|---------|-----------|
+| Пропущен слот (`missed`) | Название расписания, время слота в локальном времени + inline-кнопки «Выполнить / Отклонить». Один слот — одно сообщение. |
+| Прогон завершён | Имя run, статус (completed/partial/cancelled), цифры success/failed/total. |
+| Задача провалена | Проект, профиль, `error_message` (обрезается до ~500 символов). |
+| Шедулер упал | Название расписания, слот, ошибка запуска. |
+
+**Кнопки и `callback_data`:**
+- `exec:<schedule_id>:<run_id>` — выполняет ту же операцию, что `POST /api/schedules/:sid/runs/:rid/execute`;
+- `dismiss:<schedule_id>:<run_id>` — ту же, что `POST /api/schedules/:sid/runs/:rid/dismiss`.
+
+После нажатия кнопки исчезают, к сообщению добавляется итог. Секреты (токены, пароли,
+прокси-креды) в тексты и логи не попадают.
+
+**Allowlist:** уведомления, команды и нажатия кнопок обрабатываются только для chat_id
+из `telegram_chat_ids`; чужие чаты игнорируются (запись в лог без содержимого).
+
+**Команды бота:** `/status` — счётчики runs/schedules/missed. Команда доступна только
+чатам из allowlist.
 
 ---
 

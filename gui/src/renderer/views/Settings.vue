@@ -72,6 +72,15 @@
         <a-form-item :label="t('settings.defaultScheduleMaxAttempts')" :help="t('settings.defaultScheduleMaxAttemptsHelp')">
           <a-input-number v-model:value="automation.defaultScheduleMaxAttempts" :min="1" :max="5" class="w-full" />
         </a-form-item>
+        <a-form-item :label="t('settings.telegramEnabled')" :help="t('settings.telegramEnabledHelp')">
+          <a-switch v-model:checked="automation.telegramEnabled" />
+        </a-form-item>
+        <a-form-item :label="t('settings.telegramToken')" :help="t('settings.telegramTokenHelp')">
+          <a-input-password v-model:value="telegramToken" :placeholder="automation.telegramHasToken ? '••••••••' : t('settings.telegramTokenPlaceholder')" autocomplete="off" />
+        </a-form-item>
+        <a-form-item :label="t('settings.telegramChatIds')" :help="t('settings.telegramChatIdsHelp')">
+          <a-input v-model:value="telegramChatIdsText" :placeholder="t('settings.telegramChatIdsPlaceholder')" />
+        </a-form-item>
         <a-form-item v-if="automation.availableProjects && automation.availableProjects.length > 0" :label="t('settings.availableProjects')">
           <div class="flex flex-wrap gap-1 mb-2">
             <a-tag v-for="proj in automation.availableProjects" :key="proj">{{ proj }}</a-tag>
@@ -140,7 +149,12 @@ const automation = ref({
   defaultScheduleParallelLimit: 2,
   defaultScheduleMaxAttempts: 3,
   availableProjects: [],
+  telegramEnabled: false,
+  telegramHasToken: false,
+  telegramChatIds: [],
 });
+const telegramToken = ref('');
+const telegramChatIdsText = ref('');
 const savingAutomation = ref(false);
 const syncingProjects = ref(false);
 const projectList = ref([]);
@@ -191,6 +205,7 @@ async function fetchAutomation() {
   try {
     const { data } = await client.get('/api/settings/automation');
     automation.value = data;
+    telegramChatIdsText.value = (data.telegramChatIds || []).join(', ');
   } catch {
   }
 }
@@ -198,7 +213,7 @@ async function fetchAutomation() {
 async function saveAutomationSettings() {
   savingAutomation.value = true;
   try {
-    await client.put('/api/settings/automation', {
+    const payload = {
       stAuto0Path: automation.value.stAuto0Path,
       pythonPath: automation.value.pythonPath,
       parallelLimit: automation.value.parallelLimit,
@@ -206,7 +221,20 @@ async function saveAutomationSettings() {
       default_run_parallel_limit: automation.value.defaultRunParallelLimit,
       default_schedule_parallel_limit: automation.value.defaultScheduleParallelLimit,
       default_schedule_max_attempts: automation.value.defaultScheduleMaxAttempts,
-    });
+      telegram_enabled: automation.value.telegramEnabled === true,
+      telegram_chat_ids: telegramChatIdsText.value
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0),
+    };
+    // Токен отправляем только если пользователь ввёл новый: GET токен не
+    // возвращает, поэтому пустое поле не должно затирать сохранённый токен.
+    if (telegramToken.value.trim()) {
+      payload.telegram_bot_token = telegramToken.value.trim();
+    }
+    await client.put('/api/settings/automation', payload);
+    telegramToken.value = '';
+    await fetchAutomation();
     message.success(t('settings.automationSaved'));
   } catch (err) {
     message.error(err.message);

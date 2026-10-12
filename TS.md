@@ -1,7 +1,7 @@
 -------------------------------
 ## SOFTWARE REQUIREMENTS SPECIFICATION (SRS) / ТЕХНИЧЕСКОЕ ЗАДАНИЕ
 ## AI-Driven Web Automation Platform на базе антидетект-браузера (MVP аналог AdsPower + ферма автоматизации)
-**Версия системы:** 1.7.3 | **Multi-Control:** 0.19.0 | **Дата ревизии:** 2026-10-12 | **Ф7 Automation Matrix:** ✅ **Scheduler:** ✅
+**Версия системы:** 1.8.0 | **Multi-Control:** 0.19.0 | **Дата ревизии:** 2026-10-12 | **Ф7 Automation Matrix:** ✅ **Scheduler:** ✅
 
 > **Принцип маркировки:** ✅ РЕАЛИЗОВАНО в коде | ⚠️ ЧАСТИЧНО | ❌ НЕ РЕАЛИЗОВАНО (в ТЗ, но в коде нет). Каждое утверждение о статусе подкреплено ссылкой на реальный файл аудита.
 -------------------------------
@@ -280,6 +280,19 @@ Flow:
 | `/api/internal/profile-data/:profileId` | GET | KV stAuto0 — прочитать JSON профиля (`404 NO_DATA`, если не писали) |
 | `/api/internal/profile-data/:profileId` | PUT | KV stAuto0 — сохранить JSON профиля целиком, лимит 256 КБ (`400 VALUE_TOO_LARGE`) |
 | `/api/internal/profile-data/:profileId` | DELETE | KV stAuto0 — удалить JSON профиля (`404 NO_DATA`, если не писали) |
+
+### 4.17. ТГ-клиент мониторинга автоматизации ✅ РЕАЛИЗОВАНО
+
+Модуль уведомлений Core в Telegram: `src/notify/telegram.js`.
+
+- **Подписка на события:** реестр `onBroadcast/offBroadcast` в `src/core/websocket.js` — in-process подписчики читают те же события, что уходят WS-клиентам; WS-трафик не меняется. Обрабатываются типы `scheduled_run_update` (missed/failed) и `run_task_update` (финальный статус run, провал задачи). Единственное место прямого вызова `notify` без broadcast — `POST /api/runs/:id/cancel` (отмена не делает broadcast).
+- **Транспорт:** Bot API по HTTPS (глобальный `fetch`, без новых зависимостей), long polling `getUpdates` (timeout 30 с), backoff 1 с → 60 с при сетевых ошибках; `stop()` прерывает цикл (AbortController + флаг). Webhook и входящие порты не используются.
+- **Кнопки missed:** inline-клавиатура `Выполнить / Отклонить`, `callback_data = exec|dismiss:<schedule_id>:<run_id>`. Нажатие выполняет те же операции, что `POST /api/schedules/:sid/runs/:rid/execute|dismiss` — общая логика вынесена в `executeMissedRun`/`dismissMissedRun` (`src/api/schedules.js`), self-HTTP не используется.
+- **Идемпотентность:** один missed-слот — одно сообщение (в памяти процесса, ключ `scheduled_run.id + status`); после рестарта Core допустим один повтор на слот.
+- **Доступ:** allowlist chat_id из конфига; чужие чаты/callback игнорируются (лог без содержимого). Команда `/status` — счётчики runs/schedules/missed.
+- **Безопасность:** без токена (`telegram_bot_token` пуст) модуль молча выключен — ноль сетевых вызовов; токен не возвращается в GET (только `telegramHasToken`), не пишется в логи, маскируется в исходящих текстах; `error_message` обрезается до ~500 символов.
+- **Конфиг** (`system_config`, дефолт `telegram_enabled=0`): `telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids` — `GET/PUT /api/settings/automation` + Settings → Automation в GUI. Изменения настроек применяются без перезапуска Core (`reload()` в модуле).
+- Подробности и пользовательская инструкция: `docs/TELEGRAM.md`, контракты полей — `docs/API.md`.
 
 -------------------------------
 ## 5. Стратегия логирования ✅ РЕАЛИЗОВАНО
