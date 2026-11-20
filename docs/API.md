@@ -696,6 +696,14 @@ Backend повторно валидирует, что все переданны�
 
 **Ответ (502):** Ошибка ротации прокси
 
+**Ответ (500):** указанный в настройке `cloakbrowser_path` файл браузера недоступен
+```json
+{
+  "error": "CloakBrowser не найден по указанному пути: <path>. Проверьте настройку пути к браузеру (Settings → Automation) или сбросьте её на автоопределение.",
+  "code": "BROWSER_PATH_MISSING"
+}
+```
+
 ---
 
 ### POST /api/browser/:id/stop
@@ -1047,7 +1055,7 @@ ws://127.0.0.1:{PORT}/ws?token={API_TOKEN}
 
 ### POST /api/multi-control/focus-windows
 
-Перевести фокос на все окна multi-control (сначала slave, затем master).
+Перевести фокус на все окна multi-control (сначала slave, затем master).
 
 **Ответ (200):**
 ```json
@@ -1055,6 +1063,38 @@ ws://127.0.0.1:{PORT}/ws?token={API_TOKEN}
   "focused": true
 }
 ```
+
+---
+
+### Авто-передача master (WebSocket)
+
+При закрытии окна master (крестиком браузера или остановкой профиля через MM)
+во время активной синхронизации Core автоматически выбирает нового master среди
+slave-окон и перезапускает синхронизацию:
+
+- преемник — окно **справа** от закрытого master в том же ряду (пересечение по
+  вертикали, ближайшее по x);
+- если справа никого — **самое левое окно следующего ряда ниже**;
+- если и ниже никого — **самое верхнее-левое** из оставшихся окон;
+- если slave-окон не осталось — синхронизация останавливается.
+
+Позиция master кэшируется пока синхронизация активна (WinAPI-перечисление раз в
+2 с); без свежего кэша применяется правило верхне-левого окна. Маппинги вкладок
+старого master не переносятся: синхронизация полностью перезапускается с новым
+master, оставшиеся slave подключаются параллельно (кратковременный перерыв ввода).
+
+Core рассылает всем WS-подписчикам событие:
+
+```json
+{
+  "type": "multi_control_master_changed",
+  "masterId": "uuid-нового-master",
+  "previousMasterId": "uuid-закрытого-master"
+}
+```
+
+`masterId: null` означает, что синхронизация остановлена (slave не осталось).
+GUI обновляет статус синхронизации и показывает сообщение о смене master.
 
 ---
 
@@ -1111,7 +1151,9 @@ ws://127.0.0.1:{PORT}/ws?token={API_TOKEN}
 
 ### GET /api/internal/profile-storage
 
-Вернуть фактический каталог, в котором MultiManager хранит стандартные профили. Путь учитывает переменную окружения `MULTIMANAGER_DATA_DIR`.
+Вернуть фактический каталог, в котором MultiManager хранит стандартные профили.
+Приоритет: настройка `profiles_dir` (`system_config`), затем дефолтный каталог с учётом
+переменной окружения `MULTIMANAGER_DATA_DIR`.
 
 Требуется заголовок `Authorization: Bearer <token>`.
 
@@ -1124,7 +1166,8 @@ ws://127.0.0.1:{PORT}/ws?token={API_TOKEN}
 }
 ```
 
-Endpoint не принимает параметров, не изменяет состояние и не обращается к БД. Каталог не создаётся и не проверяется на существование.
+Endpoint не принимает параметров и не изменяет состояние; читает только настройку
+`profiles_dir`. Каталог не создаётся и не проверяется на существование.
 
 **Ошибка (401):** неверный или отсутствующий Bearer-токен.
 
@@ -1314,6 +1357,7 @@ Endpoint не принимает параметров, не изменяет с�
   {
     "id": "12345",
     "name": "Мой профиль",
+    "profileId": "f81d4fae-...",
     "windowTitle": "Untitled - Chromium",
     "x": 0,
     "y": 0,
@@ -1329,36 +1373,11 @@ Endpoint не принимает параметров, не изменяет с�
 - `name` — имя профиля из MultiManager при сопоставлении PID окна с запущенным
   профилем (fallback на `id` профиля при пустом имени); при отсутствии
   сопоставления — системный заголовок окна;
+- `profileId` — UUID запущенного профиля MultiManager, сопоставленного по PID
+  окна; `null`, если сопоставления нет (аддитивное поле, ТЗ-11);
 - `windowTitle` — исходный системный заголовок окна Windows (диагностический
   fallback);
 - `x`, `y`, `width`, `height` — координаты и размер окна.
-
----
-
-### GET /api/window-arranger/windows/grouped
-
-Получить окна, сгруппированные по профилям.
-
-**Ответ (200):**
-```json
-[
-  {
-    "profileId": "f81d4fae-...",
-    "profileName": "Мой профиль",
-    "profileNumber": 1,
-    "windows": [
-      {
-        "id": "12345",
-        "name": "CloakBrowser - Profile 1",
-        "x": 0,
-        "y": 0,
-        "width": 1920,
-        "height": 1080
-      }
-    ]
-  }
-]
-```
 
 ---
 
@@ -1378,38 +1397,9 @@ Endpoint не принимает параметров, не изменяет с�
 
 ---
 
-### POST /api/window-arranger/grid/grouped
-
-Расставить окна в сетку с группировкой по профилям. Каждая группа окон размещается в своей зоне экрана.
-
-**Ответ (200):**
-```json
-{
-  "arranged": 4,
-  "groups": 2,
-  "screen": { "width": 1920, "height": 1080 }
-}
-```
-
----
-
 ### POST /api/window-arranger/cascade
 
 Расставить окна каскадом (внахлест со смещением 30px).
-
-**Ответ (200):**
-```json
-{
-  "arranged": 4,
-  "offset": 30
-}
-```
-
----
-
-### POST /api/window-arranger/cascade/grouped
-
-Расставить окна каскадом с группировкой по профилям.
 
 **Ответ (200):**
 ```json
@@ -1615,10 +1605,15 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
   "defaultRetryParallelLimit": 1,
+  "browserStartParallel": 3,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
-  "telegramChatIds": []
+  "telegramChatIds": [],
+  "profilesDir": "",
+  "profilesDirDefault": "C:\\Users\\user\\AppData\\Roaming\\MultiManager\\profiles",
+  "cloakbrowserPath": "",
+  "cloakbrowserPathDetected": "C:\\Users\\user\\.cloakbrowser\\chromium-146.0.7680.177\\chrome.exe"
 }
 ```
 
@@ -1642,11 +1637,23 @@ an array of strings", "code": "BAD_REQUEST" }`.
 запросе приоритетнее. Пустое, некорректное или превышающее 20 значение в конфиге
 откатывается к дефолту 1.
 
+`browserStartParallel` — параллелизм массового запуска профилей из GUI
+(`system_config.browser_start_parallel`, 1..10, по умолчанию 3). Применяется к кнопке
+массового старта выбранных профилей; на automation-runs не влияет (у них свои лимиты).
+Некорректное значение в конфиге откатывается к дефолту 3.
+
 `telegramEnabled`, `telegramHasToken`, `telegramChatIds` — состояние Telegram-уведомлений
 (`system_config.telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids`). Сам токен
 в ответ **не возвращается** — только признак `telegramHasToken`. `telegramChatIds` —
 массив разрешённых chat_id. Подробности настройки и поведения — в `TELEGRAM.md`.
 **Без токена модуль выключен: сетевых вызовов нет, Core работает как обычно.**
+
+`profilesDir`, `profilesDirDefault` — настроенная папка профилей (`system_config.profiles_dir`)
+и дефолтный корень (`<dataDir>/profiles`). Пустой `profilesDir` = используется дефолт.
+`cloakbrowserPath`, `cloakbrowserPathDetected` — настроенный путь к исполняемому файлу
+браузера (`system_config.cloakbrowser_path`) и результат автоопределения в `~/.cloakbrowser`
+(null, если браузер не найден). Обе настройки хранятся в БД и переживают переустановку
+приложения.
 
 ---
 
@@ -1665,13 +1672,30 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "default_schedule_parallel_limit": 4,
   "default_schedule_max_attempts": 3,
   "default_retry_parallel_limit": 2,
+  "browser_start_parallel": 3,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
-  "telegram_chat_ids": ["123456789", "-1001234567890"]
+  "telegram_chat_ids": ["123456789", "-1001234567890"],
+  "profiles_dir": "D:\\MMProfiles",
+  "cloakbrowser_path": "D:\\CloakBrowser\\chrome.exe"
 }
 ```
 
+Пути хранения (каждое поле независимо опционально; отсутствие в запросе не затирает
+сохранённое значение):
+
+- `profiles_dir` — абсолютный путь без `..`, до 1024 символов; каталог создаётся при
+  отсутствии. Пустая строка или `null` — сброс на дефолт. Смена (включая сброс) при
+  running/starting профилях запрещена — `409` с `code: 'PROFILES_RUNNING'`. Данные
+  профилей автоматически НЕ переносятся в новую папку (перенос — вручную). Значение,
+  совпадающее с текущим эффективным корнем, — no-op.
+- `cloakbrowser_path` — абсолютный путь к существующему исполняемому файлу браузера
+  (chrome.exe), до 1024 символов; иначе `400`. Пустая строка или `null` — сброс на
+  автоопределение. Если настроенный файл пропал, запуск профиля завершается ошибкой
+  `500 BROWSER_PATH_MISSING` (без отката на автопоиск). Неизменное значение — no-op.
+
 **Ответ (400):** `proxy_check_parallel` вне диапазона 1..10 — значение не сохраняется.
+Аналогично `browser_start_parallel` вне 1..10.
 Аналогично `default_run_parallel_limit`/`default_schedule_parallel_limit` и
 `default_retry_parallel_limit` вне 1..20 и `default_schedule_max_attempts` вне 1..5. Каждое
 поле опционально независимо.

@@ -174,6 +174,21 @@ function isProcessAlive(pid) {
   }
 }
 
+// Обработчики остановки профиля (ТЗ-11 шаг 6): multi-control регистрируется
+// сам, чтобы не создавать циклический require browser ↔ multi-control.
+const profileStoppedHandlers = new Set();
+function onProfileStopped(handler) {
+  profileStoppedHandlers.add(handler);
+  return () => profileStoppedHandlers.delete(handler);
+}
+function notifyProfileStopped(profileId) {
+  for (const handler of profileStoppedHandlers) {
+    try { handler(profileId); } catch (err) {
+      logger.warn({ err: err.message, profileId }, 'profileStopped handler failed');
+    }
+  }
+}
+
 function cleanupProfile(profileId) {
   const db = getDatabase();
   const profileQueries = createProfileQueries(db);
@@ -190,6 +205,7 @@ function cleanupProfile(profileId) {
   runningProfiles.delete(profileId);
   profileWindows.delete(profileId);
   cdpPorts.delete(profileId);
+  notifyProfileStopped(profileId);
 }
 
 function startHealthCheck() {
@@ -233,7 +249,27 @@ async function getProfileCookiesViaCdp(profileId) {
   return cookieInject.getCookiesFromCdp(port);
 }
 
-async function getBrowserPath() {
+async function getBrowserPath({ autoOnly = false } = {}) {
+  // Ручная настройка cloakbrowser_path имеет приоритет над автопоиском (ТЗ-11).
+  // Если путь задан, но файл недоступен — ошибка запуска БЕЗ отката на автопоиск.
+  // autoOnly=true (для GET settings) игнорирует ручную настройку.
+  let configuredPath = '';
+  if (!autoOnly) {
+    try {
+      const { createSystemConfigQueries } = require('../db');
+      const raw = createSystemConfigQueries(getDatabase()).get('cloakbrowser_path');
+      configuredPath = typeof raw === 'string' ? raw.trim() : '';
+    } catch (_e) { /* БД недоступна — автопоиск */ }
+  }
+  if (configuredPath) {
+    let isFile = false;
+    try { isFile = fs.statSync(configuredPath).isFile(); } catch (_e) { /* файл недоступен */ }
+    if (isFile) return configuredPath;
+    const err = new Error(`CloakBrowser не найден по указанному пути: ${configuredPath}. Проверьте настройку пути к браузеру (Settings → Automation) или сбросьте её на автоопределение.`);
+    err.code = 'BROWSER_PATH_MISSING';
+    throw err;
+  }
+
   const platform = process.platform;
   const home = process.env.USERPROFILE || process.env.HOME || '';
 
@@ -688,7 +724,19 @@ router.post('/:id/start', asyncHandler(async (req, res) => {
     logQueries.add(req.params.id, 'info', `Загружено расширений: ${allExtPaths.length}`);
   }
 
-  const browserPath = await getBrowserPath();
+  let browserPath;
+  try {
+    browserPath = await getBrowserPath();
+  } catch (err) {
+    if (err && err.code === 'BROWSER_PATH_MISSING') {
+      profileLogger.error({ profileId: req.params.id }, 'CloakBrowser: настроенный путь недоступен');
+      profileQueries.updateStatus(req.params.id, 'stopped');
+      broadcastStatus(req.params.id, 'stopped');
+      logQueries.add(req.params.id, 'error', err.message);
+      return res.status(500).json({ error: err.message, code: 'BROWSER_PATH_MISSING' });
+    }
+    throw err;
+  }
 
   if (!browserPath || !fs.existsSync(browserPath)) {
     profileLogger.error({ profileId: req.params.id, browserPath }, 'CloakBrowser не найден');
@@ -860,6 +908,7 @@ async function stopProfile(profileId) {
   runningProfiles.delete(profileId);
   profileWindows.delete(profileId);
   cdpPorts.delete(profileId);
+  notifyProfileStopped(profileId);
 
   return { status: 'stopped' };
 }
@@ -1379,6 +1428,8 @@ router.post('/shutdown', asyncHandler(async (req, res) => {
 }));
 
 module.exports = router;
+module.exports.onProfileStopped = onProfileStopped;
+module.exports.getBrowserPath = getBrowserPath;
 module.exports.getCdpPort = getCdpPort;
 module.exports.createCdpSession = createCdpSession;
 module.exports.getProfileWindows = () => profileWindows;

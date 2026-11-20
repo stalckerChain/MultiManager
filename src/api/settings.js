@@ -4,9 +4,11 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { getDatabase } = require('../db');
-const { createSystemConfigQueries, createProjectQueries, createMatrixQueries, readIntConfig } = require('../db/queries');
+const { createSystemConfigQueries, createProjectQueries, createMatrixQueries, createProfileQueries, readIntConfig } = require('../db/queries');
 const { setToken, notifyToken } = require('./auth');
 const { closeAllWebSocketClients } = require('../core/websocket');
+const { getProfilesRootDir } = require('../core/profile-path');
+const { getDataDir } = require('../core/data-dir');
 const { logger } = require('../logger');
 
 function resolvePath(p) {
@@ -34,7 +36,7 @@ router.post('/api-token/regenerate', (req, res) => {
   res.json({ token: newToken });
 });
 
-router.get('/automation', (req, res) => {
+router.get('/automation', async (req, res) => {
   const db = getDatabase();
   const configQueries = createSystemConfigQueries(db);
 
@@ -62,6 +64,7 @@ router.get('/automation', (req, res) => {
   const defaultScheduleParallelLimit = readIntConfig(db, 'default_schedule_parallel_limit', 2, 20);
   const defaultScheduleMaxAttempts = readIntConfig(db, 'default_schedule_max_attempts', 3, 5);
   const defaultRetryParallelLimit = readIntConfig(db, 'default_retry_parallel_limit', 1, 20);
+  const browserStartParallel = readIntConfig(db, 'browser_start_parallel', 3, 10);
 
   const telegramEnabled = (configQueries.get('telegram_enabled') || '0') === '1';
   const telegramHasToken = !!(configQueries.get('telegram_bot_token') || '').trim();
@@ -92,11 +95,21 @@ router.get('/automation', (req, res) => {
     }
   }
 
-  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, defaultRetryParallelLimit, availableProjects, telegramEnabled, telegramHasToken, telegramChatIds });
+  // Пути хранения (ТЗ-11): profiles_dir / cloakbrowser_path. Пустое значение =
+  // дефолт; GET отдаёт заданное значение и дефолт/автоопределение для placeholder.
+  const profilesDir = (configQueries.get('profiles_dir') || '').trim();
+  const profilesDirDefault = path.join(getDataDir(), 'profiles');
+  const cloakbrowserPath = (configQueries.get('cloakbrowser_path') || '').trim();
+  let cloakbrowserPathDetected = null;
+  try {
+    cloakbrowserPathDetected = await require('./browser').getBrowserPath({ autoOnly: true });
+  } catch (_e) { /* автоопределение недоступно */ }
+
+  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, defaultRetryParallelLimit, browserStartParallel, availableProjects, telegramEnabled, telegramHasToken, telegramChatIds, profilesDir, profilesDirDefault, cloakbrowserPath, cloakbrowserPathDetected });
 });
 
 router.put('/automation', (req, res) => {
-  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts, default_retry_parallel_limit, telegram_enabled, telegram_bot_token, telegram_chat_ids } = req.body;
+  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts, default_retry_parallel_limit, telegram_enabled, telegram_bot_token, telegram_chat_ids, profiles_dir, cloakbrowser_path, browser_start_parallel } = req.body;
   // support both naming conventions
   if (global_parallel_limit === undefined && parallelLimit !== undefined) global_parallel_limit = parallelLimit;
 
@@ -141,6 +154,74 @@ router.put('/automation', (req, res) => {
       return res.status(400).json({ error: 'proxy_check_parallel must be integer 1..10' });
     }
     configQueries.set('proxy_check_parallel', String(n));
+  }
+
+  // Параллелизм массового запуска профилей из GUI (ТЗ-11 шаг 3).
+  if (browser_start_parallel !== undefined) {
+    const n = parseInt(browser_start_parallel, 10);
+    if (!Number.isInteger(n) || n < 1 || n > 10) {
+      return res.status(400).json({ error: 'browser_start_parallel must be integer 1..10' });
+    }
+    configQueries.set('browser_start_parallel', String(n));
+  }
+
+  // --- Пути хранения (ТЗ-11) ---
+  // profiles_dir: пустое значение = сброс на дефолт. Смена запрещена при
+  // running/starting профилях. Данные автоматически НЕ переносятся (решение
+  // пользователя). Значение, совпадающее с текущим эффективным корнем, — no-op
+  // (GUI шлёт полный payload при сохранении любых настроек).
+  if (profiles_dir !== undefined) {
+    if (profiles_dir === null || String(profiles_dir).trim() === '') {
+      // Сброс на дефолт тоже меняет эффективный корень — guard запущенных профилей.
+      if ((configQueries.get('profiles_dir') || '').trim()) {
+        const busy = createProfileQueries(db).getAll().some((pr) => pr.status === 'running' || pr.status === 'starting');
+        if (busy) {
+          return res.status(409).json({ error: 'Нельзя изменить папку профилей, пока есть запущенные профили. Остановите их и повторите.', code: 'PROFILES_RUNNING' });
+        }
+        configQueries.delete('profiles_dir');
+      }
+    } else {
+      const p = String(profiles_dir).trim();
+      if (!path.isAbsolute(p) || /(^|[\\/])\.\.([\\/]|$)/.test(p) || p.length > 1024) {
+        return res.status(400).json({ error: 'profiles_dir must be an absolute path without ".." (max 1024 chars)' });
+      }
+      const resolved = path.resolve(p);
+      if (resolved !== getProfilesRootDir()) {
+        const busy = createProfileQueries(db).getAll().some((pr) => pr.status === 'running' || pr.status === 'starting');
+        if (busy) {
+          return res.status(409).json({ error: 'Нельзя изменить папку профилей, пока есть запущенные профили. Остановите их и повторите.', code: 'PROFILES_RUNNING' });
+        }
+        try {
+          fs.mkdirSync(resolved, { recursive: true });
+        } catch (err) {
+          return res.status(400).json({ error: `Не удалось создать папку профилей: ${err.message}` });
+        }
+        configQueries.set('profiles_dir', resolved);
+      }
+    }
+  }
+
+  // cloakbrowser_path: путь к исполняемому файлу браузера (chrome.exe).
+  // Пустое значение = сброс на автоопределение. Неизменное значение — no-op.
+  if (cloakbrowser_path !== undefined) {
+    if (cloakbrowser_path === null || String(cloakbrowser_path).trim() === '') {
+      configQueries.delete('cloakbrowser_path');
+    } else {
+      const p = String(cloakbrowser_path).trim();
+      if (!path.isAbsolute(p) || p.length > 1024) {
+        return res.status(400).json({ error: 'cloakbrowser_path must be an absolute path (max 1024 chars)' });
+      }
+      const resolved = path.resolve(p);
+      const current = (configQueries.get('cloakbrowser_path') || '').trim();
+      if (!current || resolved !== path.resolve(current)) {
+        let isFile = false;
+        try { isFile = fs.statSync(resolved).isFile(); } catch (_e) { /* файл недоступен */ }
+        if (!isFile) {
+          return res.status(400).json({ error: 'cloakbrowser_path must point to an existing browser executable file (chrome.exe)' });
+        }
+        configQueries.set('cloakbrowser_path', resolved);
+      }
+    }
   }
 
   // Дефолты создания (ТЗ-6): применяются только к новым сущностям
@@ -243,7 +324,7 @@ router.put('/cloakbrowser-version', (req, res) => {
   if (version) {
     configQueries.set('cloakbrowser_version', version);
   } else {
-    configQueries.del('cloakbrowser_version');
+    configQueries.delete('cloakbrowser_version');
   }
 
   const current = getCloakBrowserVersion((key) => configQueries.get(key));

@@ -622,6 +622,14 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 
 **响应 (502)：** 代理轮换错误
 
+**响应 (500)：** `cloakbrowser_path` 设置中指定的浏览器文件不可用
+```json
+{
+  "error": "CloakBrowser not found at the configured path: <path>. Check the browser path setting (Settings → Automation) or reset it to auto-detection.",
+  "code": "BROWSER_PATH_MISSING"
+}
+```
+
 ---
 
 ### POST /api/browser/:id/stop
@@ -954,6 +962,35 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 }
 ```
 
+---
+
+### 主窗口自动交接（WebSocket）
+
+在同步激活期间关闭主窗口（浏览器关闭按钮或通过 MM 停止配置文件）时，Core 会自动
+在从窗口中选择新的主窗口并重新启动同步：
+
+- 继任者 — 已关闭主窗口**右侧**同一行的窗口（垂直方向重叠，x 最近）；
+- 右侧没有 — **下一行最左侧**的窗口；
+- 下方也没有 — 剩余窗口中**最左上角**的窗口；
+- 没有剩余从窗口 — 同步停止。
+
+同步激活期间会缓存主窗口位置（每 2 秒 WinAPI 枚举一次）；没有新鲜缓存时应用最左上
+角规则。旧主窗口的标签页映射不会转移：同步以新主窗口完全重启，剩余从窗口并行重新
+连接（输入短暂中断）。
+
+Core 向所有 WS 订阅者广播：
+
+```json
+{
+  "type": "multi_control_master_changed",
+  "masterId": "new-master-uuid",
+  "previousMasterId": "closed-master-uuid"
+}
+```
+
+`masterId: null` 表示同步已停止（没有剩余从窗口）。GUI 刷新同步状态并显示主窗口
+更改消息。
+
 ## Internal API
 
 ### GET /api/internal/profiles?range=001-010
@@ -987,7 +1024,8 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 
 ### GET /api/internal/profile-storage
 
-返回 MultiManager 存储标准配置文件的实际目录。该路径会考虑 `MULTIMANAGER_DATA_DIR` 环境变量。
+返回 MultiManager 存储标准配置文件的实际目录。优先级：`profiles_dir` 设置
+（`system_config`），其次是考虑 `MULTIMANAGER_DATA_DIR` 环境变量的默认目录。
 
 需要 `Authorization: Bearer <token>` 请求头。
 
@@ -1000,7 +1038,7 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 }
 ```
 
-该端点不接受参数，不改变状态，也不访问数据库。不会创建目录，也不会检查目录是否存在。
+该端点不接受参数，不改变状态；仅读取 `profiles_dir` 设置。不会创建目录，也不会检查目录是否存在。
 
 **错误 (401)：** Bearer 令牌缺失或无效。
 
@@ -1170,6 +1208,7 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
   {
     "id": "12345",
     "name": "我的配置",
+    "profileId": "f81d4fae-...",
     "windowTitle": "Untitled - Chromium",
     "x": 0,
     "y": 0,
@@ -1183,35 +1222,9 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 
 - `id` — 窗口 HWND（供 `Focus`、`Grid`、`Cascade` 操作使用的标识符）；
 - `name` — 当窗口 PID 与正在运行的配置匹配时的 MultiManager 配置名称（名称为空时回退到配置 `id`）；无匹配时使用系统窗口标题；
+- `profileId` — 按窗口 PID 匹配的运行中 MultiManager 配置的 UUID；无匹配时为 `null`（新增字段）；
 - `windowTitle` — Windows 原始窗口标题（诊断回退）；
 - `x`、`y`、`width`、`height` — 窗口位置和大小。
-
----
-
-### GET /api/window-arranger/windows/grouped
-
-获取按配置文件分组的窗口。
-
-**响应 (200)：**
-```json
-[
-  {
-    "profileId": "f81d4fae-...",
-    "profileName": "我的配置",
-    "profileNumber": 1,
-    "windows": [
-      {
-        "id": "12345",
-        "name": "CloakBrowser - Profile 1",
-        "x": 0,
-        "y": 0,
-        "width": 1920,
-        "height": 1080
-      }
-    ]
-  }
-]
-```
 
 ---
 
@@ -1231,38 +1244,9 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 
 ---
 
-### POST /api/window-arranger/grid/grouped
-
-按配置文件分组排列窗口为网格。每组窗口放置在自己的屏幕区域中。
-
-**响应 (200)：**
-```json
-{
-  "arranged": 4,
-  "groups": 2,
-  "screen": { "width": 1920, "height": 1080 }
-}
-```
-
----
-
 ### POST /api/window-arranger/cascade
 
 将窗口排列为层叠式（重叠，偏移 30px）。
-
-**响应 (200)：**
-```json
-{
-  "arranged": 4,
-  "offset": 30
-}
-```
-
----
-
-### POST /api/window-arranger/cascade/grouped
-
-按配置文件分组层叠排列窗口。
 
 **响应 (200)：**
 ```json
@@ -1443,10 +1427,15 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
   "defaultRetryParallelLimit": 1,
+  "browserStartParallel": 3,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
-  "telegramChatIds": []
+  "telegramChatIds": [],
+  "profilesDir": "",
+  "profilesDirDefault": "C:\\Users\\user\\AppData\\Roaming\\MultiManager\\profiles",
+  "cloakbrowserPath": "",
+  "cloakbrowserPathDetected": "C:\\Users\\user\\.cloakbrowser\\chromium-146.0.7680.177\\chrome.exe"
 }
 ```
 
@@ -1465,11 +1454,21 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 `parallel_limit` 时的并行限制。**仅应用于新的 retry/duplicate 运行；现有运行不会重新
 计算。** 请求中的显式限制优先。配置中的空值、无效值或超过 20 的值回退到默认值 1。
 
+`browserStartParallel` — GUI 批量启动配置文件的并行数
+（`system_config.browser_start_parallel`，1..10，默认 3）。应用于所选配置文件的批量启动
+按钮；不影响 automation-runs（它们有自己的并行限制）。配置中的无效值回退到默认值 3。
+
 `telegramEnabled`、`telegramHasToken`、`telegramChatIds` — Telegram 通知状态
 （`system_config.telegram_enabled`、`telegram_bot_token`、`telegram_chat_ids`）。
 令牌本身**不会返回** — 仅返回 `telegramHasToken` 标志。`telegramChatIds` 为允许的
 chat_id 数组。设置与行为详情见 `TELEGRAM.md`。**无令牌时模块关闭：无网络调用，
 Core 正常工作。**
+
+`profilesDir`、`profilesDirDefault` — 已配置的配置文件文件夹（`system_config.profiles_dir`）
+与默认根目录（`<dataDir>/profiles`）。`profilesDir` 为空表示使用默认值。
+`cloakbrowserPath`、`cloakbrowserPathDetected` — 已配置的浏览器可执行文件路径
+（`system_config.cloakbrowser_path`）与在 `~/.cloakbrowser` 中的自动检测结果
+（未找到浏览器时为 null）。两项设置均保存在数据库中，重新安装应用后仍然有效。
 
 ---
 
@@ -1488,13 +1487,27 @@ Core 正常工作。**
   "default_schedule_parallel_limit": 4,
   "default_schedule_max_attempts": 3,
   "default_retry_parallel_limit": 2,
+  "browser_start_parallel": 3,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
-  "telegram_chat_ids": ["123456789", "-1001234567890"]
+  "telegram_chat_ids": ["123456789", "-1001234567890"],
+  "profiles_dir": "D:\\MMProfiles",
+  "cloakbrowser_path": "D:\\CloakBrowser\\chrome.exe"
 }
 ```
 
+存储路径（每个字段均可独立选填；请求中省略字段不会覆盖已保存的值）：
+
+- `profiles_dir` — 绝对路径，不含 `..`，最长 1024 字符；目录不存在时自动创建。
+  空字符串或 `null` 表示重置为默认值。有配置文件处于 running/starting 状态时禁止更改
+  （包括重置）— 返回 `409`，`code: 'PROFILES_RUNNING'`。配置文件数据不会自动迁移到
+  新文件夹（需手动迁移）。与当前有效根目录相同的值为 no-op。
+- `cloakbrowser_path` — 指向现有浏览器可执行文件（chrome.exe）的绝对路径，最长 1024
+  字符；否则 `400`。空字符串或 `null` 表示重置为自动检测。如果配置的文件丢失，配置文件
+  启动将以 `500 BROWSER_PATH_MISSING` 错误失败（不回退到自动检测）。未更改的值为 no-op。
+
 **响应 (400)：** `proxy_check_parallel` 超出 1..10 — 值不会保存。
+同理 `browser_start_parallel` 超出 1..10。
 同理 `default_run_parallel_limit`/`default_schedule_parallel_limit` 与
 `default_retry_parallel_limit` 超出 1..20 和 `default_schedule_max_attempts` 超出 1..5。
 每个字段均可独立省略。

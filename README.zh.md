@@ -271,10 +271,21 @@ requests.post(f"{BASE}/api/browser/{profile['id']}/stop", headers=HEADERS)
 ### 系统目录结构：
 
 - `app.db` — WAL 模式的 SQLite 数据库。配置文件（30 列，AES-256-GCM）、代理、Cookie、项目、项目配置矩阵、运行、运行任务、system_config。
-- `profiles_data/` — 隔离的 Chromium 会话文件夹（每个账户的 `BrowserData/`：Cookies、LocalStorage、Cache）。
+- `profiles_data/` — 隔离的 Chromium 会话文件夹（每个账户的 `BrowserData/`：Cookies、LocalStorage、Cache）。配置文件根目录可配置：Settings → Automation →「配置文件文件夹」（「恢复默认」按钮恢复标准路径）。数据不会自动迁移，请手动迁移；有配置文件运行时禁止更改。设置保存在 `app.db` 中，重新安装应用后仍然有效。
 - `extensions/` — 已安装的 Chrome 扩展。
 - `logs/core.log` — 通用系统日志（Pino JSON）。
 - `logs/profile_[ID].log` — 各自动化会话的独立遥测日志。
+
+---
+
+## 存储路径、运行错误与窗口同步（v1.9.0）
+
+- **CloakBrowser 路径** — Settings → Automation →「CloakBrowser (chrome.exe)」：显式指定浏览器可执行文件路径；「恢复默认」按钮恢复 `~/.cloakbrowser` 自动检测。如果指定的文件丢失，配置文件启动将以明确的错误失败（不静默回退）。
+- **运行错误** — 悬停红色单元格显示简短错误信息；点击打开模态窗口，显示完整错误文本、任务元数据和「打开日志」按钮（「运行」和「历史」两个网格均支持）。
+- **批量启动配置文件** — 所选配置文件并行启动；并发上限在 Settings → Automation 中配置（1–10，默认 3）。单个配置文件失败不影响其他。
+- **窗口排列** — Windows 上 Grid/Cascade/Focus 直接调用 WinAPI（毫秒级，而非每个窗口启动一次 PowerShell）；PowerShell 路径保留为回退。
+- **Sync 按钮** — 点击 Sync 立即以最左上角的窗口为主窗口开始同步；悬停打开主窗口选择菜单。从窗口并行连接，窗口聚焦批量执行。
+- **主窗口自动交接** — 主窗口关闭时（浏览器关闭按钮或通过 MM 停止配置文件），其右侧的窗口成为新主窗口；右侧没有则为下一行最左侧的窗口；否则为剩余窗口中最左上角的窗口。GUI 显示主窗口更改消息；没有剩余窗口时同步停止。
 
 ---
 

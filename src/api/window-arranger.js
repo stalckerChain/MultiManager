@@ -15,6 +15,12 @@ function setProfileTabsForTesting(mod) {
   profileTabs = mod;
 }
 
+// WinAPI-слой (koffi) с тестовым швом; при недоступности — PowerShell fallback.
+let winWindow = require('../core/win-window');
+function setWinWindowForTesting(mod) {
+  winWindow = mod || require('../core/win-window');
+}
+
 // PowerShell через spawn + -EncodedCommand (Base64 UTF-16LE).
 //
 // Две причины, почему именно так:
@@ -64,6 +70,14 @@ async function getScreenSize() {
       const match = stdout.match(/(\d+)x(\d+)/);
       return match ? { width: parseInt(match[1]), height: parseInt(match[2]) } : { width: 1920, height: 1080 };
     } else if (platform === 'win32') {
+      // Primary: koffi WinAPI (без per-window PowerShell, ТЗ-11 шаг 4).
+      if (winWindow.isAvailable()) {
+        try {
+          return winWindow.getWorkingArea();
+        } catch (err) {
+          logger.debug({ error: err.message }, 'Window arranger: koffi getWorkingArea failed, PowerShell fallback');
+        }
+      }
       // Primary: System.Windows.Forms.WorkingArea (с явной загрузкой сборки)
       try {
         const ps = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea | Select-Object Width, Height, X, Y | ConvertTo-Json`;
@@ -211,6 +225,17 @@ function buildProfileNameByPid(runningProfiles) {
   return lookup;
 }
 
+// Lookup PID -> profileId для поля profileId в ответе /windows (ТЗ-11 шаг 5).
+function buildProfileIdByPid(runningProfiles) {
+  const lookup = new Map();
+  for (const p of runningProfiles) {
+    if (p.pid) {
+      lookup.set(String(p.pid), p.id);
+    }
+  }
+  return lookup;
+}
+
 /**
  * Преобразует строку результата PowerShell (HWND|PID|title|x|y|w|h) в объект
  * окна.
@@ -233,13 +258,14 @@ function buildProfileNameByPid(runningProfiles) {
  *   height: number,
  * }} Объект окна.
  */
-function parseWindowLine(parts, profileNameByPid) {
+function parseWindowLine(parts, profileNameByPid, profileIdByPid) {
   const windowTitle = parts[2];
   const profileName = profileNameByPid.get(parts[1]);
   return {
     id: parts[0],
     windowTitle,
     name: profileName || windowTitle,
+    profileId: (profileIdByPid && profileIdByPid.get(parts[1])) || null,
     x: parseInt(parts[3]) || 0,
     y: parseInt(parts[4]) || 0,
     width: parseInt(parts[5]) || 800,
@@ -254,6 +280,7 @@ async function getRunningWindows() {
   try {
     let targetPids = [];
     let profileNameByPid = new Map();
+    let profileIdByPid = new Map();
     try {
       const db = getDatabase();
       const profileQueries = createProfileQueries(db);
@@ -261,6 +288,7 @@ async function getRunningWindows() {
       const running = profiles.filter(p => p.pid && p.status === 'running');
       targetPids = running.map(p => p.pid);
       profileNameByPid = buildProfileNameByPid(running);
+      profileIdByPid = buildProfileIdByPid(running);
       logger.info({ targetPids, runningCount: running.length }, 'Window arranger: profiles query');
     } catch (err) {
       logger.error({ err: err.message }, 'Window arranger: failed to query profiles');
@@ -290,6 +318,26 @@ async function getRunningWindows() {
       }
     } else if (platform === 'win32') {
       const pidOnly = targetPids.length > 0;
+      // Primary: koffi EnumWindows (без PowerShell spawn, ТЗ-11 шаг 4).
+      if (winWindow.isAvailable()) {
+        try {
+          const enumerated = winWindow.enumWindowsByPids(targetPids, { pidOnly });
+          windows = enumerated.map((w) => ({
+            id: w.id,
+            windowTitle: w.windowTitle,
+            name: profileNameByPid.get(w.pid) || w.windowTitle,
+            profileId: profileIdByPid.get(w.pid) || null,
+            x: w.x,
+            y: w.y,
+            width: w.width,
+            height: w.height,
+          }));
+          logger.info({ windowCount: windows.length, path: 'koffi' }, 'Window arranger: enum via WinAPI');
+          return windows;
+        } catch (err) {
+          logger.warn({ err: err.message }, 'Window arranger: koffi enum failed, PowerShell fallback');
+        }
+      }
       const psWithPids = WIN_GET_WINDOWS_PS
         .replace('@@TARGETPIDS@@', targetPids.map(p => `'${p}'`).join(','))
         .replace('@@PIDONLY@@', pidOnly ? '$true' : '$false');
@@ -301,7 +349,7 @@ async function getRunningWindows() {
           for (const line of lines) {
             const parts = line.split('|');
             if (parts.length >= 7) {
-              windows.push(parseWindowLine(parts, profileNameByPid));
+              windows.push(parseWindowLine(parts, profileNameByPid, profileIdByPid));
             }
           }
         }
@@ -359,6 +407,14 @@ async function moveWindow(windowId, x, y, width, height) {
     } else if (platform === 'win32') {
       const handle = parseInt(windowId);
       if (!handle) return;
+      if (winWindow.isAvailable()) {
+        try {
+          winWindow.moveWindows([{ handle, x, y, width, height }]);
+          return;
+        } catch (err) {
+          logger.debug({ err: err.message }, 'Window arranger: koffi moveWindow failed, PowerShell fallback');
+        }
+      }
       const ps = `Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -395,6 +451,14 @@ async function focusWindow(windowId) {
     } else if (platform === 'win32') {
       const handle = parseInt(windowId);
       if (!handle) return;
+      if (winWindow.isAvailable()) {
+        try {
+          winWindow.focusWindow(handle);
+          return;
+        } catch (err) {
+          logger.debug({ err: err.message }, 'Window arranger: koffi focusWindow failed, PowerShell fallback');
+        }
+      }
       const ps = `Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -654,5 +718,9 @@ module.exports.closeAllTabsFor = closeAllTabsFor;
 module.exports.openLinksFor = openLinksFor;
 module.exports.getRunningProfiles = getRunningProfiles;
 module.exports.setProfileTabsForTesting = setProfileTabsForTesting;
+module.exports.setWinWindowForTesting = setWinWindowForTesting;
+module.exports.moveWindow = moveWindow;
+module.exports.focusWindow = focusWindow;
 module.exports.buildProfileNameByPid = buildProfileNameByPid;
+module.exports.buildProfileIdByPid = buildProfileIdByPid;
 module.exports.parseWindowLine = parseWindowLine;

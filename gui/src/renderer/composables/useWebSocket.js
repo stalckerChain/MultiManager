@@ -1,7 +1,10 @@
 import { ref, watch, onUnmounted } from 'vue';
+import { message } from 'ant-design-vue';
 import { useAppStore } from '../stores/app.js';
 import { useProfilesStore } from '../stores/profiles.js';
 import { useAutomationStore } from '../stores/automation.js';
+import { useSyncStore } from '../stores/sync.js';
+import i18next from '../i18n/index.js';
 
 export function useWebSocket() {
   const appStore = useAppStore();
@@ -89,6 +92,22 @@ export function useWebSocket() {
               const automationStore = useAutomationStore();
               automationStore.fetchRuns(1, 50).catch(() => {});
               window.dispatchEvent(new CustomEvent('run-task-update', { detail: msg }));
+            } catch {}
+            break;
+          }
+
+          case 'multi_control_master_changed': {
+            // Авто-передача master (ТЗ-11 шаг 6): обновляем статус синхронизации
+            // и показываем нового master (или остановку, если slave не осталось).
+            try {
+              const syncStore = useSyncStore();
+              syncStore.fetchStatus().catch(() => {});
+              if (msg.masterId) {
+                const p = profilesStore.profiles.find((pr) => pr.id === msg.masterId);
+                message.info(i18next.t('sync.masterChanged', { name: p?.name || msg.masterId }));
+              } else {
+                message.info(i18next.t('sync.masterChangedStopped'));
+              }
             } catch {}
             break;
           }

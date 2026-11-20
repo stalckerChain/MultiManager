@@ -669,6 +669,14 @@ the tab does not stop an already successful launch: it is logged safely (only
 
 **Response (502):** Proxy rotation error
 
+**Response (500):** the browser file configured in `cloakbrowser_path` is unavailable
+```json
+{
+  "error": "CloakBrowser not found at the configured path: <path>. Check the browser path setting (Settings → Automation) or reset it to auto-detection.",
+  "code": "BROWSER_PATH_MISSING"
+}
+```
+
 ---
 
 ### POST /api/browser/:id/stop
@@ -1003,6 +1011,38 @@ Focus all multi-control windows (slaves first, then master).
 
 ---
 
+### Master auto-promotion (WebSocket)
+
+When the master window is closed (browser close button or profile stop via MM)
+during active sync, Core automatically picks a new master among the slave windows
+and restarts the sync:
+
+- successor — the window **to the right** of the closed master in the same row
+  (vertical overlap, nearest by x);
+- if none on the right — the **leftmost window of the next row below**;
+- if none below either — the **top-left** of the remaining windows;
+- if no slave windows remain — the sync is stopped.
+
+The master position is cached while sync is active (WinAPI enumeration every 2 s);
+without a fresh cache the top-left rule applies. The old master's tab mappings are
+not transferred: sync fully restarts with the new master and the remaining slaves
+are re-added in parallel (brief input interruption).
+
+Core broadcasts to all WS subscribers:
+
+```json
+{
+  "type": "multi_control_master_changed",
+  "masterId": "new-master-uuid",
+  "previousMasterId": "closed-master-uuid"
+}
+```
+
+`masterId: null` means the sync was stopped (no slaves left). The GUI refreshes the
+sync status and shows a master-changed message.
+
+---
+
 ## Internal API
 
 ### GET /api/internal/profiles?range=001-010
@@ -1036,7 +1076,9 @@ Return the runtime ID of the Zerion extension for a specific profile. The runtim
 
 ### GET /api/internal/profile-storage
 
-Return the actual directory where MultiManager stores its standard profiles. The path honors the `MULTIMANAGER_DATA_DIR` environment variable.
+Return the actual directory where MultiManager stores its standard profiles.
+Priority: the `profiles_dir` setting (`system_config`), then the default directory honoring
+the `MULTIMANAGER_DATA_DIR` environment variable.
 
 Requires the `Authorization: Bearer <token>` header.
 
@@ -1049,7 +1091,8 @@ Requires the `Authorization: Bearer <token>` header.
 }
 ```
 
-The endpoint accepts no parameters, changes no state, and does not touch the database. The directory is neither created nor checked for existence.
+The endpoint accepts no parameters and changes no state; it only reads the `profiles_dir`
+setting. The directory is neither created nor checked for existence.
 
 **Error (401):** missing or invalid Bearer token.
 
@@ -1239,6 +1282,7 @@ Get list of current windows on screen.
   {
     "id": "12345",
     "name": "My Profile",
+    "profileId": "f81d4fae-...",
     "windowTitle": "Untitled - Chromium",
     "x": 0,
     "y": 0,
@@ -1254,35 +1298,10 @@ Window fields:
 - `name` — MultiManager profile name when the window PID matches a running
   profile (falls back to the profile `id` when the name is empty); otherwise
   the system window title;
+- `profileId` — UUID of the running MultiManager profile matched by the window
+  PID; `null` when there is no match (additive field);
 - `windowTitle` — original Windows window title (diagnostic fallback);
 - `x`, `y`, `width`, `height` — window position and size.
-
----
-
-### GET /api/window-arranger/windows/grouped
-
-Get windows grouped by profile.
-
-**Response (200):**
-```json
-[
-  {
-    "profileId": "f81d4fae-...",
-    "profileName": "My Profile",
-    "profileNumber": 1,
-    "windows": [
-      {
-        "id": "12345",
-        "name": "CloakBrowser - Profile 1",
-        "x": 0,
-        "y": 0,
-        "width": 1920,
-        "height": 1080
-      }
-    ]
-  }
-]
-```
 
 ---
 
@@ -1302,38 +1321,9 @@ Arrange all windows in a grid (tile mode).
 
 ---
 
-### POST /api/window-arranger/grid/grouped
-
-Arrange windows in a grid grouped by profile. Each profile's windows are placed in their own screen zone.
-
-**Response (200):**
-```json
-{
-  "arranged": 4,
-  "groups": 2,
-  "screen": { "width": 1920, "height": 1080 }
-}
-```
-
----
-
 ### POST /api/window-arranger/cascade
 
 Arrange windows in cascade (overlapping with 30px offset).
-
-**Response (200):**
-```json
-{
-  "arranged": 4,
-  "offset": 30
-}
-```
-
----
-
-### POST /api/window-arranger/cascade/grouped
-
-Arrange windows in cascade grouped by profile.
 
 **Response (200):**
 ```json
@@ -1521,10 +1511,15 @@ If paths are not configured in the database, default values are used:
   "defaultScheduleParallelLimit": 2,
   "defaultScheduleMaxAttempts": 3,
   "defaultRetryParallelLimit": 1,
+  "browserStartParallel": 3,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
-  "telegramChatIds": []
+  "telegramChatIds": [],
+  "profilesDir": "",
+  "profilesDirDefault": "C:\\Users\\user\\AppData\\Roaming\\MultiManager\\profiles",
+  "cloakbrowserPath": "",
+  "cloakbrowserPathDetected": "C:\\Users\\user\\.cloakbrowser\\chromium-146.0.7680.177\\chrome.exe"
 }
 ```
 
@@ -1547,11 +1542,22 @@ new run created from an existing one (`POST /api/runs/:id/retry`,
 explicit limit in the request takes precedence. An empty, invalid, or above-20 value in
 the config falls back to the default 1.
 
+`browserStartParallel` — bulk profile start parallelism in the GUI
+(`system_config.browser_start_parallel`, 1..10, default 3). Applies to the bulk start button
+for selected profiles; automation runs are unaffected (they have their own limits).
+An invalid config value falls back to the default 3.
+
 `telegramEnabled`, `telegramHasToken`, `telegramChatIds` — state of Telegram notifications
 (`system_config.telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids`). The token
 itself is **not returned** — only the `telegramHasToken` flag. `telegramChatIds` is the
 array of allowed chat ids. Setup and behavior details — see `TELEGRAM.md`.
 **Without a token the module is disabled: no network calls, Core works as usual.**
+
+`profilesDir`, `profilesDirDefault` — the configured profiles folder (`system_config.profiles_dir`)
+and the default root (`<dataDir>/profiles`). An empty `profilesDir` means the default is used.
+`cloakbrowserPath`, `cloakbrowserPathDetected` — the configured browser executable path
+(`system_config.cloakbrowser_path`) and the auto-detection result in `~/.cloakbrowser`
+(null if no browser is found). Both settings are stored in the DB and survive an app reinstall.
 
 ---
 
@@ -1570,13 +1576,30 @@ Update automation settings (paths, parallelLimit, proxy_check_parallel). If path
   "default_schedule_parallel_limit": 4,
   "default_schedule_max_attempts": 3,
   "default_retry_parallel_limit": 2,
+  "browser_start_parallel": 3,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
-  "telegram_chat_ids": ["123456789", "-1001234567890"]
+  "telegram_chat_ids": ["123456789", "-1001234567890"],
+  "profiles_dir": "D:\\MMProfiles",
+  "cloakbrowser_path": "D:\\CloakBrowser\\chrome.exe"
 }
 ```
 
+Storage paths (each field independently optional; omitting a field does not overwrite the
+stored value):
+
+- `profiles_dir` — absolute path without `..`, up to 1024 characters; the directory is created
+  if missing. Empty string or `null` resets to the default. Changing (including resetting)
+  while profiles are running/starting is blocked — `409` with `code: 'PROFILES_RUNNING'`.
+  Profile data is NOT moved to the new folder automatically (manual move). A value equal to
+  the current effective root is a no-op.
+- `cloakbrowser_path` — absolute path to an existing browser executable file (chrome.exe),
+  up to 1024 characters; otherwise `400`. Empty string or `null` resets to auto-detection.
+  If the configured file is missing, profile launch fails with `500 BROWSER_PATH_MISSING`
+  (no fallback to auto-detection). An unchanged value is a no-op.
+
 **Response (400):** `proxy_check_parallel` outside 1..10 — the value is not saved.
+Likewise `browser_start_parallel` outside 1..10.
 Likewise `default_run_parallel_limit`/`default_schedule_parallel_limit` and
 `default_retry_parallel_limit` outside 1..20 and `default_schedule_max_attempts` outside
 1..5. Each field is independently optional.

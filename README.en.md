@@ -274,10 +274,21 @@ All isolated user data is stored at:
 ### System Directory Structure:
 
 - `app.db` — SQLite database in WAL mode. Profiles (30 columns, AES-256-GCM), proxies, cookies, projects, project_profile_config, runs, run_tasks, system_config.
-- `profiles/{UUID}/BrowserData/` — Isolated Chromium session folders (Cookies, LocalStorage, Cache).
+- `profiles/{UUID}/BrowserData/` — Isolated Chromium session folders (Cookies, LocalStorage, Cache). The profiles root is configurable: Settings → Automation → "Profiles folder" (the "Default" button restores the standard path). Data is NOT moved automatically — move it manually; changing is blocked while profiles are running. The setting is stored in `app.db` and survives an app reinstall.
 - `extensions/` — Installed Chrome extensions.
 - `logs/core.log` — General system logs (Pino JSON).
 - `logs/profile_[ID].log` — Individual automation session telemetry.
+
+---
+
+## Storage Paths, Runs UX and Window Sync (v1.9.0)
+
+- **CloakBrowser path** — Settings → Automation → "CloakBrowser (chrome.exe)": an explicit path to the browser executable; the "Default" button restores auto-detection in `~/.cloakbrowser`. If the configured file is missing, profile launch fails with a clear error (no silent fallback).
+- **Run errors** — hovering a red cell shows a short error message; clicking opens a modal with the full error text, task metadata and an "Open log" button (both Runs and History grids).
+- **Bulk profile start** — selected profiles start in parallel; the concurrency limit is configured in Settings → Automation (1–10, default 3). One profile's failure does not stop the others.
+- **Window arrangement** — Grid/Cascade/Focus use WinAPI directly on Windows (milliseconds instead of a per-window PowerShell spawn); the PowerShell path remains as a fallback.
+- **Sync button** — clicking Sync starts synchronization immediately with the top-left window as master; hovering opens the master picker. Slaves connect in parallel and window focusing is batched.
+- **Master auto-promotion** — if the master window is closed (browser close button or profile stop via MM), the window to its right becomes the new master; if none on the right, the leftmost window of the next row below; otherwise the top-left of the remaining windows. The GUI shows a master-changed message; when no windows remain, sync stops.
 
 ---
 

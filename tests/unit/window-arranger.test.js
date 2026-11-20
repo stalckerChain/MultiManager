@@ -298,13 +298,14 @@ describe('Window Arranger', () => {
       expect(unmatched.windowTitle).toBe('Untitled - Chromium');
     });
 
-    it('ответ окна не добавляет pid, profileId и profileName', () => {
+    it('ответ окна не добавляет pid и profileName; profileId добавлен ТЗ-11 (null без lookup)', () => {
       const lookup = new Map([['1234', 'My Profile']]);
       const win = windowArranger.parseWindowLine(['98765', '1234', 'Untitled - Chromium', '0', '0', '800', '600'], lookup);
       expect(win).not.toHaveProperty('pid');
-      expect(win).not.toHaveProperty('profileId');
       expect(win).not.toHaveProperty('profileName');
-      expect(Object.keys(win).sort()).toEqual(['height', 'id', 'name', 'width', 'windowTitle', 'x', 'y']);
+      // ТЗ-11 шаг 5: profileId — аддитивное поле; без profileIdByPid = null
+      expect(win.profileId).toBeNull();
+      expect(Object.keys(win).sort()).toEqual(['height', 'id', 'name', 'profileId', 'width', 'windowTitle', 'x', 'y']);
     });
   });
 

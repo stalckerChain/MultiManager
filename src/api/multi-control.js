@@ -4,7 +4,8 @@ const { promisify } = require('util');
 const { controller } = require('../multi-control');
 const { cdpManager } = require('../multi-control/cdp-manager');
 const { inputCapture, windowTracker } = require('../os-input');
-const { getCdpPort } = require('./browser');
+const { getCdpPort, onProfileStopped } = require('./browser');
+const { broadcast } = require('../core/websocket');
 const path = require('path');
 const { getDatabase, createProfileQueries } = require('../db');
 const { logger } = require('../logger');
@@ -938,19 +939,155 @@ router.get('/status', (req, res) => {
   res.json(controller.getStatus());
 });
 
-router.post('/start', async (req, res) => {
-  const { masterId } = req.body;
+// --- Авто-передача master (ТЗ-11 шаг 6) ---
 
-  if (!masterId) {
-    return res.status(400).json({ error: 'Поле masterId обязательно' });
+// Последний известный rect окна master: после закрытия окна позицию уже не
+// узнать, поэтому кэшируем её пока синхронизация активна (koffi-enum раз в 2 с).
+let masterWindowRect = null;
+let masterRectTimer = null;
+
+function refreshMasterWindowRect() {
+  try {
+    if (!controller.active || !controller.masterId) return;
+    const winWindow = require('../core/win-window');
+    if (process.platform !== 'win32' || !winWindow.isAvailable()) return;
+    const profile = createProfileQueries(getDatabase()).getById(controller.masterId);
+    if (!profile?.pid) return;
+    const wins = winWindow.enumWindowsByPids([profile.pid], { pidOnly: true });
+    if (wins.length > 0) {
+      const w = wins[0];
+      masterWindowRect = { x: w.x, y: w.y, width: w.width, height: w.height };
+    }
+  } catch (err) {
+    logger.debug({ err: err.message }, 'MULTI-CONTROL: master rect refresh failed');
   }
+}
 
+function startMasterRectTracking() {
+  stopMasterRectTracking();
+  masterWindowRect = null;
+  refreshMasterWindowRect();
+  masterRectTimer = setInterval(refreshMasterWindowRect, 2000);
+  if (masterRectTimer.unref) masterRectTimer.unref();
+}
+
+function stopMasterRectTracking() {
+  if (masterRectTimer) {
+    clearInterval(masterRectTimer);
+    masterRectTimer = null;
+  }
+  masterWindowRect = null;
+}
+
+// Выбор преемника: справа в том же ряду (пересечение по вертикали с rect
+// master, x > master.x, ближайший); иначе следующий ряд ниже (самый левый);
+// иначе самое верхнее-левое из оставшихся. Без rect master — верхнее-левое.
+function chooseSuccessor(masterRect, windows) {
+  if (!Array.isArray(windows) || windows.length === 0) return null;
+  const byTopLeft = [...windows].sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  if (!masterRect) return byTopLeft[0];
+  const mBottom = masterRect.y + masterRect.height;
+  const sameRow = windows.filter((w) => w.y < mBottom && (w.y + w.height) > masterRect.y);
+  const right = sameRow.filter((w) => w.x > masterRect.x).sort((a, b) => a.x - b.x);
+  if (right.length > 0) return right[0];
+  const below = windows.filter((w) => w.y >= mBottom - 1).sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  if (below.length > 0) return below[0];
+  return byTopLeft[0];
+}
+
+// План передачи (чистая функция, тестируется без моков).
+function planPromotion(slaveIds, masterRect, candidateWindows) {
+  if (!Array.isArray(slaveIds) || slaveIds.length === 0) return { action: 'stop' };
+  const chosen = chooseSuccessor(masterRect, candidateWindows || []);
+  const successorId = (chosen && chosen.profileId) || slaveIds[0];
+  return { action: 'promote', successorId, remaining: slaveIds.filter((id) => id !== successorId) };
+}
+
+let promotionInProgress = false;
+let promotionQueued = false;
+
+async function promoteMaster() {
+  if (promotionInProgress) {
+    promotionQueued = true;
+    return;
+  }
+  promotionInProgress = true;
+  try {
+    do {
+      promotionQueued = false;
+      if (!controller.active) return;
+      const previousMasterId = controller.masterId;
+      // Мёртвые slave (без CDP-порта) не участвуют в передаче.
+      const slaveIds = Array.from(controller.slaves.keys()).filter((id) => getCdpPort(id));
+
+      const pidToProfile = new Map();
+      try {
+        const pq = createProfileQueries(getDatabase());
+        for (const id of slaveIds) {
+          const p = pq.getById(id);
+          if (p?.pid) pidToProfile.set(String(p.pid), id);
+        }
+      } catch (err) {
+        logger.warn({ err: err.message }, 'MULTI-CONTROL: promotion profile lookup failed');
+      }
+
+      let candidates = [];
+      const winWindow = require('../core/win-window');
+      if (process.platform === 'win32' && winWindow.isAvailable() && pidToProfile.size > 0) {
+        try {
+          const wins = winWindow.enumWindowsByPids([...pidToProfile.keys()].map(Number), { pidOnly: true });
+          candidates = wins
+            .map((w) => ({ profileId: pidToProfile.get(w.pid), x: w.x, y: w.y, width: w.width, height: w.height }))
+            .filter((c) => c.profileId);
+        } catch (err) {
+          logger.warn({ err: err.message }, 'MULTI-CONTROL: promotion window enum failed');
+        }
+      }
+
+      const plan = planPromotion(slaveIds, masterWindowRect, candidates);
+      if (plan.action === 'stop') {
+        stopSyncInternal();
+        broadcast({ type: 'multi_control_master_changed', masterId: null, previousMasterId });
+        logger.info({ previousMasterId }, 'MULTI-CONTROL: master stopped, no slaves left — sync stopped');
+        return;
+      }
+
+      // Маппинги вкладок старого master непереносимы — полный перезапуск
+      // синхронизации с новым master и параллельный re-add оставшихся slave.
+      stopSyncInternal();
+      await startSyncInternal(plan.successorId);
+      await Promise.all(plan.remaining.map((id) =>
+        addSlaveInternal(id).catch((err) =>
+          logger.warn({ err: err.message, profileId: id }, 'MULTI-CONTROL: re-add slave after promotion failed'))
+      ));
+      broadcast({ type: 'multi_control_master_changed', masterId: plan.successorId, previousMasterId });
+      logger.info({ previousMasterId, masterId: plan.successorId }, 'MULTI-CONTROL: master promoted');
+    } while (promotionQueued);
+  } finally {
+    promotionInProgress = false;
+  }
+}
+
+// Регистрация обработчика остановки: browser.js не требует multi-control
+// (циклического require нет). Срабатывает и при смерти процесса, и при
+// остановке master через MM.
+onProfileStopped((profileId) => {
+  if (controller.active && controller.masterId === profileId) {
+    logger.info({ profileId }, 'MULTI-CONTROL: master profile stopped, promoting successor');
+    promoteMaster().catch((err) => logger.error({ err: err.message }, 'MULTI-CONTROL: promotion failed'));
+  }
+});
+
+// Wiring синхронизации для master (ТЗ-11 шаг 6: вынесено из /start для
+// переиспользования при авто-передаче master). Бросает ошибку с statusCode
+// при недоступном CDP; вызывающий делает cleanup.
+async function startSyncInternal(masterId) {
   const port = getCdpPort(masterId);
   if (!port) {
-    return res.status(412).json({ error: 'CDP порт недоступен. Убедитесь, что профиль запущен.' });
+    const err = new Error('CDP порт недоступен. Убедитесь, что профиль запущен.');
+    err.statusCode = 412;
+    throw err;
   }
-
-  try {
     cdpManager.onEvent = (profileId, event, sessionId) => {
       if (profileId !== masterId || !controller.active) return;
       logger.debug({
@@ -1051,8 +1188,17 @@ router.post('/start', async (req, res) => {
 
     discoverActiveTab();
     controller._discoveryTimer = setInterval(discoverActiveTab, 300);
+    startMasterRectTracking();
     logger.info('MULTI-CONTROL: CDP input capture started for master');
+}
 
+router.post('/start', async (req, res) => {
+  const { masterId } = req.body;
+  if (!masterId) {
+    return res.status(400).json({ error: 'Поле masterId обязательно' });
+  }
+  try {
+    await startSyncInternal(masterId);
     res.json({ status: 'active', masterId, mode: 'cdp' });
   } catch (err) {
     // Если запуск упал уже после подключения listeners, не оставляем обработчики,
@@ -1060,15 +1206,21 @@ router.post('/start', async (req, res) => {
     inputCapture.stop();
     unwireInputFromController();
     logger.error({ err: err.message }, 'Multi-control: failed to start');
+    if (err.statusCode === 412) {
+      return res.status(412).json({ error: err.message });
+    }
     res.status(500).json({ error: `Ошибка запуска: ${err.message}` });
   }
 });
 
-router.post('/stop', async (req, res) => {
+// Полная остановка синхронизации (ТЗ-11 шаг 6: вынесено из /stop для
+// переиспользования при авто-передаче master).
+function stopSyncInternal() {
   if (controller._discoveryTimer) {
     clearInterval(controller._discoveryTimer);
     controller._discoveryTimer = null;
   }
+  stopMasterRectTracking();
   for (const [, entry] of pendingMasterTabClosures) {
     if (entry.fallbackTimer) clearTimeout(entry.fallbackTimer);
   }
@@ -1091,9 +1243,47 @@ router.post('/stop', async (req, res) => {
   cdpManager.onTabActivated = null;
   cdpManager.disconnectAll();
   controller.stop();
+}
+
+router.post('/stop', async (req, res) => {
+  stopSyncInternal();
   logger.info('MULTI-CONTROL: STOPPED');
   res.json({ status: 'stopped' });
 });
+
+// Подключение одного slave (ТЗ-11 шаг 6: вынесено из /slave/add для
+// параллельного re-add при авто-передаче master).
+async function addSlaveInternal(profileId) {
+  const port = getCdpPort(profileId);
+  if (!port) {
+    const err = new Error(`CDP порт недоступен для ${profileId}`);
+    err.statusCode = 412;
+    throw err;
+  }
+  await cdpManager.connect(profileId, port, { enableInput: false });
+
+  await controller.addSlave(profileId);
+
+  // Identity-based initial reconciliation: регистрируем master page target и
+  // запускаем pair-sync. Initial mapping master→slave создаётся только если
+  // ожидаемый URL slave совпадает (иначе пара уходит в обычный reconciliation).
+  const masterSession = cdpManager.sessions.get(controller.masterId);
+  if (masterSession) {
+    controller.registerMasterTab(masterSession.targetId);
+    const masterTabs = await cdpManager.getHttpTabs(controller.masterId);
+    const masterTab = masterTabs.find(t => t.targetId === masterSession.targetId);
+    if (masterTab) {
+      await _registerMasterState(masterTab.targetId, masterTab.url);
+    }
+  }
+
+  const db = getDatabase();
+  const pq = createProfileQueries(db);
+  const profile = pq.getById(profileId);
+  if (profile) {
+    cdpManager.setWindowTitle(profileId, `${profile.name} [SYNC]`);
+  }
+}
 
 router.post('/slave/add', async (req, res) => {
   const { profileId } = req.body;
@@ -1106,39 +1296,14 @@ router.post('/slave/add', async (req, res) => {
     return res.status(409).json({ error: 'Multi-control не активен' });
   }
 
-  const port = getCdpPort(profileId);
-  if (!port) {
-    return res.status(412).json({ error: `CDP порт недоступен для ${profileId}` });
-  }
-
   try {
-    await cdpManager.connect(profileId, port, { enableInput: false });
-
-    await controller.addSlave(profileId);
-
-    // Identity-based initial reconciliation: регистрируем master page target и
-    // запускаем pair-sync. Initial mapping master→slave создаётся только если
-    // ожидаемый URL slave совпадает (иначе пара уходит в обычный reconciliation).
-    const masterSession = cdpManager.sessions.get(controller.masterId);
-    if (masterSession) {
-      controller.registerMasterTab(masterSession.targetId);
-      const masterTabs = await cdpManager.getHttpTabs(controller.masterId);
-      const masterTab = masterTabs.find(t => t.targetId === masterSession.targetId);
-      if (masterTab) {
-        await _registerMasterState(masterTab.targetId, masterTab.url);
-      }
-    }
-
-    const db = getDatabase();
-    const pq = createProfileQueries(db);
-    const profile = pq.getById(profileId);
-    if (profile) {
-      cdpManager.setWindowTitle(profileId, `${profile.name} [SYNC]`);
-    }
-
+    await addSlaveInternal(profileId);
     res.json({ status: 'added', profileId, slaveCount: controller.getStatus().slaveCount });
   } catch (err) {
     logger.error({ err: err.message }, `Multi-control: failed to connect CDP to slave ${profileId}`);
+    if (err.statusCode === 412) {
+      return res.status(412).json({ error: err.message });
+    }
     res.status(500).json({ error: `Ошибка подключения CDP: ${err.message}` });
   }
 });
@@ -1324,37 +1489,105 @@ public class WinFocus {
   }
 }
 
+// Порядок фокусировки: slave'ы в порядке добавления, master последним (ТЗ-11 шаг 5).
+function orderFocusPids(slaveIds, masterId, pidMap) {
+  const slavePids = slaveIds.map((id) => pidMap.get(id)).filter(Boolean);
+  const masterPid = masterId ? pidMap.get(masterId) : null;
+  return { slavePids, masterPid: masterPid || null, orderedPids: masterPid ? [...slavePids, masterPid] : slavePids };
+}
+
+// Батч-фокусировка ОДНИМ PowerShell-скриптом (fallback вместо per-window spawn):
+// порядок slave→master, паузы 100 мс между окнами и 150 мс перед master.
+async function focusWindowsByPidBatch(pids) {
+  const ps = `Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WinFocusBatch {
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    public static void Focus(uint targetPid) {
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+            if (!IsWindowVisible(hWnd)) return true;
+            if (GetWindowTextLength(hWnd) <= 0) return true;
+            uint pid = 0;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid == targetPid) { SetForegroundWindow(hWnd); return false; }
+            return true;
+        }, IntPtr.Zero);
+    }
+}
+"@
+$pids = @(${pids.join(',')})
+for ($i = 0; $i -lt $pids.Count; $i++) {
+    if ($i -gt 0) {
+        if ($i -eq $pids.Count - 1) { Start-Sleep -Milliseconds 150 } else { Start-Sleep -Milliseconds 100 }
+    }
+    [WinFocusBatch]::Focus($pids[$i])
+}
+`;
+  await runPowerShellScript(ps);
+}
+
 router.post('/focus-windows', async (req, res) => {
   try {
     const db = getDatabase();
     const pq = createProfileQueries(db);
     const masterId = controller.masterId;
     const slaveIds = Array.from(controller.slaves.keys());
-    const allIds = [...slaveIds, masterId].filter(Boolean);
     const pidMap = new Map();
 
-    for (const id of allIds) {
+    for (const id of [...slaveIds, masterId].filter(Boolean)) {
       const profile = pq.getById(id);
       if (profile?.pid) pidMap.set(id, profile.pid);
     }
 
-    for (const id of slaveIds) {
-      const pid = pidMap.get(id);
-      if (pid) {
-        await focusWindowByPid(pid);
-        await new Promise(r => setTimeout(r, 100));
+    const { slavePids, masterPid, orderedPids } = orderFocusPids(slaveIds, masterId, pidMap);
+
+    // Primary: koffi WinAPI — один EnumWindows на все PID (ТЗ-11 шаг 5).
+    const winWindow = require('../core/win-window');
+    let focusedViaWinApi = false;
+    if (process.platform === 'win32' && orderedPids.length > 0 && winWindow.isAvailable()) {
+      try {
+        const all = winWindow.enumWindowsByPids(orderedPids, { pidOnly: true });
+        const handleByPid = new Map();
+        for (const w of all) {
+          if (!handleByPid.has(w.pid)) handleByPid.set(w.pid, w.id);
+        }
+        for (let i = 0; i < orderedPids.length; i++) {
+          if (i > 0) {
+            const delay = masterPid && i === orderedPids.length - 1 ? 150 : 100;
+            await new Promise((r) => setTimeout(r, delay));
+          }
+          const handle = handleByPid.get(String(orderedPids[i]));
+          if (handle) winWindow.focusWindow(handle);
+        }
+        focusedViaWinApi = true;
+      } catch (err) {
+        logger.warn({ err: err.message }, 'MULTI-CONTROL: WinAPI focus failed, PowerShell fallback');
       }
     }
 
-    if (masterId) {
-      const pid = pidMap.get(masterId);
-      if (pid) {
-        await new Promise(r => setTimeout(r, 150));
-        await focusWindowByPid(pid);
+    if (!focusedViaWinApi) {
+      if (process.platform === 'win32') {
+        // Один батч-PowerShell на все окна вместо spawn per-window.
+        if (orderedPids.length > 0) await focusWindowsByPidBatch(orderedPids);
+      } else {
+        for (const pid of slavePids) {
+          await focusWindowByPid(pid);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        if (masterPid) {
+          await new Promise((r) => setTimeout(r, 150));
+          await focusWindowByPid(masterPid);
+        }
       }
     }
 
-    logger.info({ slavePids: slaveIds.filter(id => pidMap.has(id)).length, masterPid: pidMap.has(masterId) }, 'MULTI-CONTROL: focused sync windows by PID');
+    logger.info({ slavePids: slavePids.length, masterPid: Boolean(masterPid), viaWinApi: focusedViaWinApi }, 'MULTI-CONTROL: focused sync windows by PID');
     res.json({ focused: true });
   } catch (err) {
     logger.error({ err: err.message }, 'MULTI-CONTROL: focus-windows failed');
@@ -1396,3 +1629,11 @@ module.exports.createdSyncTargets = createdSyncTargets;
 module.exports.pairAppliedRevision = pairAppliedRevision;
 module.exports.pendingMasterTabClosures = pendingMasterTabClosures;
 module.exports.attachedMasterTabs = attachedMasterTabs;
+module.exports.orderFocusPids = orderFocusPids;
+module.exports.focusWindowsByPidBatch = focusWindowsByPidBatch;
+module.exports.chooseSuccessor = chooseSuccessor;
+module.exports.planPromotion = planPromotion;
+module.exports.promoteMaster = promoteMaster;
+module.exports.startSyncInternal = startSyncInternal;
+module.exports.stopSyncInternal = stopSyncInternal;
+module.exports.addSlaveInternal = addSlaveInternal;

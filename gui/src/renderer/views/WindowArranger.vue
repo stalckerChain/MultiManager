@@ -8,8 +8,8 @@
           {{ t('sync.stopSync') }}
           <span class="ml-1 text-xs">({{ syncStore.slaveCount }})</span>
         </a-button>
-        <a-dropdown v-else :disabled="runningProfiles.length < 2">
-          <a-button :loading="syncStore.loading">
+        <a-dropdown v-else :disabled="runningProfiles.length < 2" :trigger="['hover']">
+          <a-button :loading="syncStore.loading" :title="t('sync.syncClickHint')" @click="startSyncDefault">
             <template #icon><swap-outlined /></template>
             {{ t('sync.startSync') }}
           </a-button>
@@ -209,6 +209,30 @@ async function focusWindow(id) {
   try {
     await client.post(`/api/window-arranger/focus/${id}`);
   } catch {}
+}
+
+// Клик по кнопке Sync (ТЗ-11 шаг 5): немедленный старт с master = самое
+// верхнее-левое окно среди сопоставленных running-профилей. Hover открывает
+// меню выбора master (старое поведение).
+async function startSyncDefault() {
+  const runningIds = runningProfiles.value.map(p => p.id);
+  try {
+    await refreshWindows();
+  } catch { /* список окон может быть пуст — фоллбэк ниже */ }
+  const runningById = new Map(runningProfiles.value.map(p => [p.id, p]));
+  const candidates = windows.value.filter(w => w.profileId && runningById.has(w.profileId));
+  let masterId;
+  if (candidates.length > 0) {
+    const sorted = [...candidates].sort((a, b) => (a.y - b.y) || (a.x - b.x));
+    masterId = sorted[0].profileId;
+  } else {
+    masterId = runningIds[0];
+  }
+  try {
+    await syncStore.startSync(masterId, runningIds);
+  } catch (err) {
+    message.error(err.message || t('sync.startSyncFailed'));
+  }
 }
 
 async function handleSyncMenu({ key }) {

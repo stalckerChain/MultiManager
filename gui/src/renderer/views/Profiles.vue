@@ -165,6 +165,7 @@ import { useWebSocket } from '../composables/useWebSocket.js';
 import { useTableScroll } from '../composables/useTableScroll.js';
 import client from '../api/client.js';
 import { showProfileSaveError } from '../utils/profile-save-error.js';
+import { mapLimitSettled } from '../utils/concurrency.js';
 import ProfileModal from './ProfileModal.vue';
 import ProxyModal from './ProxyModal.vue';
 import CookieImportModal from './CookieImportModal.vue';
@@ -451,11 +452,18 @@ async function exportCookies(record) {
 }
 
 async function bulkStart() {
-  for (const id of selectedRowKeys.value) {
-    const profile = profilesStore.profiles.find(p => p.id === id);
-    if (profile?.status === 'stopped') await startProfile(id);
-  }
+  // Снимок выбора фиксируется на старте; параллелизм — из настройки
+  // browser_start_parallel (ТЗ-11 шаг 3), фоллбэк 3 при ошибке запроса.
+  const ids = [...selectedRowKeys.value];
   selectedRowKeys.value = [];
+  let limit = 3;
+  try {
+    const { data } = await client.get('/api/settings/automation');
+    const n = parseInt(data.browserStartParallel, 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 10) limit = n;
+  } catch { /* фоллбэк 3 */ }
+  const targets = ids.filter((id) => profilesStore.profiles.find(p => p.id === id)?.status === 'stopped');
+  await mapLimitSettled(targets, limit, (id) => startProfile(id));
 }
 
 async function bulkStop() {

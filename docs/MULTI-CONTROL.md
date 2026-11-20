@@ -501,11 +501,58 @@ if (event.type === 'keyDown' && event.key === 'Enter') {
 15. **Гибрид: наш MouseSmoother loop + математика ghost-cursor path()** — high-level API GhostCursor.click/scroll требует Puppeteer/Playwright page object, что недоступно на голом CDP. Экспорт `path(start, end, options)` — чистая синхронная функция, возвращающая массив точек {x,y} с кубической Безье, Fitts's Law и overshoot. Наш loop диспатчит точки через setTimeout, flush() перед кликом гарантирует точную позицию. Боковой spread сжимается `spreadFactor = 1/3` (`spreadOverride = clamp(distance, 2, 200) * spreadFactor`) — амплитуда кривой примерно втрое меньше стандартной
 16. **Wheel — основной канал прокрутки, `window.scroll` — канал коррекции (v0.20.0)** — wheel диспатчится как `Input.dispatchMouseEvent('mouseWheel')` в mapped session (browser-native hit testing прокручивает document или контейнер под курсором, включая container/SPA scroll без изменения `window.scrollY`). Authoritative document scroll (`window.scroll` → абсолютные `scrollX/scrollY`) сохранён отдельным каналом коррекции для clamp/layout-выравнивания, программного scroll и PageUp/Home и т.п. Применение в slave — только `Runtime.callFunctionOn('window.scrollTo(x,y)')` по `executionContextId` сессии (без `Runtime.evaluate` fallback); готовность контекста обеспечивается `waitForDefaultExecutionContext` с retry (макс. 20 × 50 мс на generation); неуспешное применение фиксируется счётчиком `scrollSyncDiscarded` без подмены состояния slave
 
+## Авто-передача master (v0.21.0)
+
+При закрытии окна master (крестиком браузера или остановкой профиля через MM)
+во время активной синхронизации Core автоматически передаёт роль master одному
+из slave-окон и перезапускает синхронизацию.
+
+### Триггер
+
+`browser.js` уведомляет зарегистрированных обработчиков при смерти процесса
+(`cleanupProfile`, health-check) и при штатной остановке (`stopProfile`).
+multi-control регистрируется через `onProfileStopped` (без циклического require)
+и реагирует только на остановку текущего master.
+
+### Выбор преемника (`chooseSuccessor`)
+
+Позиция master кэшируется пока синхронизация активна (`refreshMasterWindowRect`,
+koffi-enum раз в 2 с; после закрытия окна позицию уже не узнать). Правила:
+
+1. Окно **справа** в том же ряду: вертикальное пересечение с rect master,
+   `x > master.x`, ближайшее по x.
+2. Иначе — следующий ряд ниже (`y >= master.bottom`): самое левое окно
+   (min y, затем min x).
+3. Иначе — самое верхнее-левое из оставшихся (min y, затем min x).
+4. Без кэша rect master — правило 3. Без окон (все slave мертвы) — остановка.
+
+В каскаде окна пересекаются по вертикали, поэтому «справа» выбирает ближайшее
+окно правее-ниже — естественное продолжение каскада.
+
+### Механика передачи (`promoteMaster`)
+
+- Мёртвые slave (без CDP-порта) исключаются из кандидатов.
+- Маппинги вкладок старого master непереносимы → полный перезапуск:
+  `stopSyncInternal()` → `startSyncInternal(newMasterId)` → параллельный
+  `addSlaveInternal()` оставшихся slave. Кратковременный перерыв ввода (~1–2 с).
+- Защита от гонок: флаг `promotionInProgress` + очередь `promotionQueued`
+  (повторная смерть во время передачи обрабатывается следующим циклом).
+- WS-событие `multi_control_master_changed {masterId, previousMasterId}`
+  (`masterId: null` = синхронизация остановлена). GUI обновляет статус и
+  показывает сообщение о смене master.
+
 ## Версия
 
-Текущая: v0.20.0 (wheel → mapped `mouseWheel` + absolute `window.scroll` коррекция, lifecycle default execution context, navigation без повторного `Page.navigate`, console fallback с sessionId)
+Текущая: v0.21.0 (авто-передача master при закрытии главного окна + ускорение старта синхронизации: параллельный slave/add, батч-фокусировка WinAPI/PowerShell)
 
 ## История версий
+
+### v0.21.0 — Авто-передача master + ускорение старта синхронизации
+
+- Закрытие master-окна при активном sync → автоматический выбор преемника по геометрии (справа → следующий ряд слева → верхнее-левое), полный перезапуск синхронизации с новым master, WS-событие `multi_control_master_changed`.
+- `startSync` GUI подключает slave параллельно (`Promise.all`); `/focus-windows` фокусирует окна одним батчем (koffi WinAPI primary, один PowerShell-скрипт fallback) вместо per-window spawn.
+- `/start`, `/stop`, `/slave/add` вынесены в переиспользуемые `startSyncInternal`/`stopSyncInternal`/`addSlaveInternal`.
+- Rect master кэшируется раз в 2 с пока sync активен (koffi-enum).
 
 ### Viewport-координаты мыши + mapped reload Ctrl+R + уменьшенный spread (подготовка релиза)
 

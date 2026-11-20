@@ -38,10 +38,22 @@ export const useSyncStore = defineStore('sync', () => {
       }
 
       const slaveIds = allRunningIds.filter(id => id !== masterProfileId);
-      for (const id of slaveIds) {
+      // Параллельное добавление slave'ов (ТЗ-11 шаг 5): операции независимы,
+      // ошибка одного slave не роняет старт; предупреждение о неполном составе.
+      const results = await Promise.all(slaveIds.map(async (id) => {
         try {
           await client.post('/api/multi-control/slave/add', { profileId: id });
-        } catch {}
+          return { id, ok: true };
+        } catch (err) {
+          return { id, ok: false, err };
+        }
+      }));
+      const failed = results.filter(r => !r.ok);
+      if (failed.length > 0) {
+        console.warn('[sync] failed to add slaves:', failed.map(f => f.id));
+        if (failed.length === slaveIds.length) {
+          throw new Error('Не удалось подключить ни одного slave-профиля');
+        }
       }
       await fetchStatus();
 

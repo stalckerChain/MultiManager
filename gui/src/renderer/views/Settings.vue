@@ -57,11 +57,32 @@
             </a-button>
           </div>
         </a-form-item>
+        <a-form-item :label="t('settings.profilesDir')" :help="t('settings.profilesDirHelp')">
+          <div class="flex gap-2">
+            <a-input v-model:value="automation.profilesDir" :placeholder="automation.profilesDirDefault || ''" class="flex-1" />
+            <a-button @click="browseProfilesDir">
+              <FolderOpenOutlined />
+            </a-button>
+            <a-button @click="resetProfilesDir">{{ t('settings.resetToDefault') }}</a-button>
+          </div>
+        </a-form-item>
+        <a-form-item :label="t('settings.cloakbrowserPath')" :help="t('settings.cloakbrowserPathHelp')">
+          <div class="flex gap-2">
+            <a-input v-model:value="automation.cloakbrowserPath" :placeholder="automation.cloakbrowserPathDetected || t('settings.cloakbrowserPathPlaceholder')" class="flex-1" />
+            <a-button @click="browseCloakbrowser">
+              <FolderOpenOutlined />
+            </a-button>
+            <a-button @click="resetCloakbrowserPath">{{ t('settings.resetToDefault') }}</a-button>
+          </div>
+        </a-form-item>
         <a-form-item :label="t('settings.parallelLimit')" :help="t('settings.parallelLimitHelp')">
           <a-input-number v-model:value="automation.parallelLimit" :min="1" :max="20" class="w-full" />
         </a-form-item>
         <a-form-item :label="t('settings.proxyCheckParallel')" :help="t('settings.proxyCheckParallelHelp')">
           <a-input-number v-model:value="automation.proxyCheckParallel" :min="1" :max="10" class="w-full" />
+        </a-form-item>
+        <a-form-item :label="t('settings.browserStartParallel')" :help="t('settings.browserStartParallelHelp')">
+          <a-input-number v-model:value="automation.browserStartParallel" :min="1" :max="10" class="w-full" />
         </a-form-item>
         <a-form-item :label="t('settings.defaultRunParallelLimit')" :help="t('settings.defaultRunParallelLimitHelp')">
           <a-input-number v-model:value="automation.defaultRunParallelLimit" :min="1" :max="20" class="w-full" />
@@ -146,8 +167,13 @@ const language = ref(appStore.language);
 const automation = ref({
   stAuto0Path: '',
   pythonPath: '',
+  profilesDir: '',
+  profilesDirDefault: '',
+  cloakbrowserPath: '',
+  cloakbrowserPathDetected: null,
   parallelLimit: 2,
   proxyCheckParallel: 5,
+  browserStartParallel: 3,
   defaultRunParallelLimit: 2,
   defaultScheduleParallelLimit: 2,
   defaultScheduleMaxAttempts: 3,
@@ -209,34 +235,56 @@ async function fetchAutomation() {
   try {
     const { data } = await client.get('/api/settings/automation');
     automation.value = data;
+    loadedProfilesDir = (data.profilesDir || '').trim();
     telegramChatIdsText.value = (data.telegramChatIds || []).join(', ');
   } catch {
   }
 }
 
+// Загруженное значение profiles_dir: для confirm-модалки при смене папки.
+let loadedProfilesDir = '';
+
 async function saveAutomationSettings() {
+  const payload = {
+    stAuto0Path: automation.value.stAuto0Path,
+    pythonPath: automation.value.pythonPath,
+    profiles_dir: automation.value.profilesDir || '',
+    cloakbrowser_path: automation.value.cloakbrowserPath || '',
+    parallelLimit: automation.value.parallelLimit,
+    proxy_check_parallel: automation.value.proxyCheckParallel,
+    browser_start_parallel: automation.value.browserStartParallel,
+    default_run_parallel_limit: automation.value.defaultRunParallelLimit,
+    default_schedule_parallel_limit: automation.value.defaultScheduleParallelLimit,
+    default_schedule_max_attempts: automation.value.defaultScheduleMaxAttempts,
+    default_retry_parallel_limit: automation.value.defaultRetryParallelLimit,
+    telegram_enabled: automation.value.telegramEnabled === true,
+    telegram_chat_ids: telegramChatIdsText.value
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0),
+  };
+  // Токен отправляем только если пользователь ввёл новый: GET токен не
+  // возвращает, поэтому пустое поле не должно затирать сохранённый токен.
+  if (telegramToken.value.trim()) {
+    payload.telegram_bot_token = telegramToken.value.trim();
+  }
+  const newDir = (payload.profiles_dir || '').trim();
+  if (newDir && newDir !== loadedProfilesDir) {
+    Modal.confirm({
+      title: t('settings.profilesDirChangeTitle'),
+      content: t('settings.profilesDirChangeWarning'),
+      okText: t('common.confirm'),
+      cancelText: t('common.cancel'),
+      onOk: () => putAutomation(payload),
+    });
+    return;
+  }
+  await putAutomation(payload);
+}
+
+async function putAutomation(payload) {
   savingAutomation.value = true;
   try {
-    const payload = {
-      stAuto0Path: automation.value.stAuto0Path,
-      pythonPath: automation.value.pythonPath,
-      parallelLimit: automation.value.parallelLimit,
-      proxy_check_parallel: automation.value.proxyCheckParallel,
-      default_run_parallel_limit: automation.value.defaultRunParallelLimit,
-      default_schedule_parallel_limit: automation.value.defaultScheduleParallelLimit,
-      default_schedule_max_attempts: automation.value.defaultScheduleMaxAttempts,
-      default_retry_parallel_limit: automation.value.defaultRetryParallelLimit,
-      telegram_enabled: automation.value.telegramEnabled === true,
-      telegram_chat_ids: telegramChatIdsText.value
-        .split(',')
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0),
-    };
-    // Токен отправляем только если пользователь ввёл новый: GET токен не
-    // возвращает, поэтому пустое поле не должно затирать сохранённый токен.
-    if (telegramToken.value.trim()) {
-      payload.telegram_bot_token = telegramToken.value.trim();
-    }
     await client.put('/api/settings/automation', payload);
     telegramToken.value = '';
     await fetchAutomation();
@@ -246,6 +294,32 @@ async function saveAutomationSettings() {
   } finally {
     savingAutomation.value = false;
   }
+}
+
+async function browseProfilesDir() {
+  if (!window.electronAPI?.selectFolder) return;
+  const dir = await window.electronAPI.selectFolder();
+  if (dir) {
+    automation.value.profilesDir = dir;
+  }
+}
+
+async function browseCloakbrowser() {
+  if (!window.electronAPI?.selectFile) return;
+  const file = await window.electronAPI.selectFile([{ name: 'CloakBrowser', extensions: ['exe'] }]);
+  if (file) {
+    automation.value.cloakbrowserPath = file;
+  }
+}
+
+async function resetProfilesDir() {
+  automation.value.profilesDir = '';
+  await putAutomation({ profiles_dir: '' });
+}
+
+async function resetCloakbrowserPath() {
+  automation.value.cloakbrowserPath = '';
+  await putAutomation({ cloakbrowser_path: '' });
 }
 
 async function handleSyncProjects() {

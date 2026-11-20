@@ -339,6 +339,7 @@ function migrateTables(db) {
   // --- Destructive migration for scheduler (1.6.0): runs -> template, run_tasks -> queued, schedules/scheduled_runs ---
   ensureSchedulerSchema(db);
   ensureProxyCheckParallelDefault(db);
+  ensureBrowserStartParallelDefault(db);
   ensureDefaultCreationLimitsDefaults(db);
   ensureTelegramDefaults(db);
 }
@@ -378,6 +379,7 @@ function ensureSchedulerSchema(db) {
   if (!needsSchedulerMigration(db)) {
     ensureSchedulerIndexes(db);
     ensureGlobalParallelLimitDefault(db);
+    ensureBrowserStartParallelDefault(db);
     ensureDefaultCreationLimitsDefaults(db);
     return;
   }
@@ -454,6 +456,7 @@ function ensureSchedulerSchema(db) {
   }
 
   ensureGlobalParallelLimitDefault(db);
+  ensureBrowserStartParallelDefault(db);
   ensureDefaultCreationLimitsDefaults(db);
 
   try { require('../logger').logger.info({ backupPath: backupPath || 'memory' }, 'Scheduler destructive migration completed'); } catch (_e) { /* ignore */ }
@@ -576,6 +579,16 @@ function ensureProxyCheckParallelDefault(db) {
     const row = db.prepare("SELECT value FROM system_config WHERE key='proxy_check_parallel'").get();
     if (!row) {
       db.prepare("INSERT OR IGNORE INTO system_config (key, value) VALUES ('proxy_check_parallel','5')").run();
+    }
+  } catch (_e) { /* ignore */ }
+}
+
+// Параллелизм массового запуска профилей из GUI (ТЗ-11 шаг 3).
+function ensureBrowserStartParallelDefault(db) {
+  try {
+    const row = db.prepare("SELECT value FROM system_config WHERE key='browser_start_parallel'").get();
+    if (!row) {
+      db.prepare("INSERT OR IGNORE INTO system_config (key, value) VALUES ('browser_start_parallel','3')").run();
     }
   } catch (_e) { /* ignore */ }
 }

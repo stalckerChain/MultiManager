@@ -4,7 +4,7 @@ const { createProfileQueries, createProxyQueries } = require('../db/queries');
 const { logger } = require('../logger');
 const path = require('path');
 const { getExtensionsDir, resolveRuntimeId } = require('./extensions');
-const { getBrowserDataDir } = require('../core/profile-path');
+const { getBrowserDataDir, getProfilesRootDir } = require('../core/profile-path');
 const { asyncHandler, notFound, badRequest, serverError, ApiError } = require('./errors');
 const { getDataDir } = require('../core/data-dir');
 const { randomUUID } = require('crypto');
@@ -165,7 +165,7 @@ router.delete('/profiles/:id/setup-reservation/:token', (req, res) => {
 });
 
 router.get('/profile-storage', (req, res) => {
-  const profilesDir = path.join(getDataDir(), 'profiles');
+  const profilesDir = getProfilesRootDir();
   logger.info({ profiles_dir: profilesDir }, '[INTERNAL] /api/internal/profile-storage');
   res.json({ profiles_dir: profilesDir });
 });

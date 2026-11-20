@@ -2,8 +2,24 @@ const fs = require('fs');
 const path = require('path');
 const { getDataDir } = require('./data-dir');
 
+// Корень папки профилей: настройка profiles_dir (system_config) имеет приоритет
+// над дефолтом <dataDir>/profiles. Чтение guarded: без инициализированной БД
+// (unit-тесты, ранний старт) используется дефолт. Невалидное значение в конфиге
+// (не абсолютный путь) также откатывается к дефолту.
+function getProfilesRootDir() {
+  try {
+    const { getDatabase, createSystemConfigQueries } = require('../db');
+    const raw = createSystemConfigQueries(getDatabase()).get('profiles_dir');
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (value && path.isAbsolute(value) && !/(^|[\\/])\.\.([\\/]|$)/.test(value)) {
+      return path.resolve(value);
+    }
+  } catch (_e) { /* БД недоступна — дефолт */ }
+  return path.join(getDataDir(), 'profiles');
+}
+
 function getDefaultProfileDir(profileId) {
-  return path.join(getDataDir(), 'profiles', profileId);
+  return path.join(getProfilesRootDir(), profileId);
 }
 
 function getBrowserDataDir(profile) {
@@ -58,6 +74,7 @@ function getExtensionsFromProfileDir(profileDir) {
 }
 
 module.exports = {
+  getProfilesRootDir,
   getDefaultProfileDir,
   getBrowserDataDir,
   validateProfilePath,

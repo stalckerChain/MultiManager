@@ -121,12 +121,12 @@
                       >
                         <a-tooltip v-if="getTaskError(run.id, proj, profileKey)">
                           <template #title>
-                            <span class="text-red-400">{{ getTaskError(run.id, proj, profileKey) }}</span>
+                            <span class="text-red-400">{{ shortTaskError(getTaskError(run.id, proj, profileKey)) }}</span>
                           </template>
                           <div
                             class="w-4 h-4 rounded cursor-pointer relative"
                             :class="cellColorClass(getTaskStatus(run.id, proj, profileKey))"
-                            @click="openLog(getTaskLog(run.id, proj, profileKey))"
+                            @click="openTaskError(run.id, proj, profileKey)"
                           >
                             <span class="absolute -top-1 -right-1 text-[8px] text-red-400 font-bold">!</span>
                           </div>
@@ -151,6 +151,26 @@
         </div>
       </div>
     </div>
+
+    <a-modal
+      v-model:open="taskErrorOpen"
+      :title="taskErrorInfo ? `${taskErrorInfo.projectName} × ${taskErrorInfo.profileName}` : ''"
+      :footer="null"
+      width="720px"
+    >
+      <div v-if="taskErrorInfo" class="space-y-3">
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+          <span>{{ t('automation.taskError.status') }}: {{ taskErrorInfo.task.status }}</span>
+          <span>{{ t('automation.taskError.attempts') }}: {{ taskErrorInfo.task.attempts ?? '—' }}</span>
+          <span>{{ t('automation.taskError.started') }}: {{ taskErrorInfo.task.started_at || '—' }}</span>
+          <span>{{ t('automation.taskError.completed') }}: {{ taskErrorInfo.task.completed_at || '—' }}</span>
+        </div>
+        <pre class="bg-slate-900 border border-slate-600 rounded p-3 text-xs text-red-400 whitespace-pre-wrap break-words max-h-[50vh] overflow-auto">{{ taskErrorInfo.task.error_message || t('automation.taskError.noText') }}</pre>
+        <div class="flex justify-end">
+          <a-button type="primary" @click="openLog(taskErrorInfo.task.log_file_path)">{{ t('automation.taskError.openLog') }}</a-button>
+        </div>
+      </div>
+    </a-modal>
 
     <a-modal
       v-model:open="showCloneModal"
@@ -179,6 +199,7 @@ import { message } from 'ant-design-vue';
 import { ReloadOutlined } from '@ant-design/icons-vue';
 import { useAutomationStore } from '../stores/automation.js';
 import { formatLocalDateTime, getTimestampMs } from '../utils/dateTime.js';
+import { shortTaskError } from '../utils/task-error.js';
 
 const { t } = useTranslation();
 const store = useAutomationStore();
@@ -311,6 +332,19 @@ function getTaskError(runId, projectName, profileKey) {
   if (!group) return null;
   const task = group.tasks.find(t => t.project_name === projectName);
   return task ? task.error_message : null;
+}
+
+// Модалка полной ошибки задачи (ТЗ-11 шаг 2): клик по красному квадрату.
+const taskErrorOpen = ref(false);
+const taskErrorInfo = ref(null);
+
+function openTaskError(runId, projectName, profileKey) {
+  const group = groupedTasks(runId)[profileKey];
+  if (!group) return;
+  const task = group.tasks.find(t => t.project_name === projectName);
+  if (!task) return;
+  taskErrorInfo.value = { task, profileName: group.profileName, projectName };
+  taskErrorOpen.value = true;
 }
 
 function cellColorClass(status) {
