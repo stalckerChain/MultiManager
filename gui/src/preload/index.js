@@ -14,6 +14,11 @@ const ALLOWED_INVOKE = new Set([
   'browser:check',
   'browser:install',
   'browser:path',
+  'browser:diagnostics',
+  'app:set-zoom',
+  'app:get-zoom',
+  'backup:save-as',
+  'core:restart',
 ]);
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -45,6 +50,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   onBrowserInstallStart: (callback) => ipcRenderer.on('browser:install-start', () => callback()),
   onBrowserInstallComplete: (callback) => ipcRenderer.on('browser:install-complete', (event, data) => callback(data)),
+
+  setZoom: (factor) => ipcRenderer.invoke('app:set-zoom', factor),
+  getZoom: () => ipcRenderer.invoke('app:get-zoom'),
+  backupSaveAs: (fileName) => ipcRenderer.invoke('backup:save-as', fileName),
+  coreRestart: () => ipcRenderer.invoke('core:restart'),
+  onZoomChanged: (callback) => {
+    const handler = (event, factor) => callback(factor);
+    ipcRenderer.on('app:zoom-changed', handler);
+    return () => ipcRenderer.removeListener('app:zoom-changed', handler);
+  },
 
   ptyStart: (filePath) => {
     if (!filePath || typeof filePath !== 'string' || filePath.length > 4096) {

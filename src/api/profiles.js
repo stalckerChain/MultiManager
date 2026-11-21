@@ -34,6 +34,79 @@ router.get('/', (req, res) => {
   res.json(profiles);
 });
 
+// ─── Обслуживание хранилища (ТЗ-12 шаг 2) ──────────────────────────────────
+// Статические маршруты ДО /:id. Скан размеров и массовая очистка кэша —
+// фоновые операции (202 + polling + stop), результат кэшируется в памяти.
+const storageStats = require('../core/storage-stats');
+
+router.post('/storage-scan', (req, res) => {
+  const db = getDatabase();
+  const profiles = createProfileQueries(db).getAll();
+  const result = storageStats.startScan({ profiles });
+  res.status(202).json({
+    status: storageStats.getScanState().status,
+    alreadyRunning: result.alreadyRunning,
+  });
+});
+
+router.get('/storage-scan', (req, res) => {
+  res.json(storageStats.getScanState());
+});
+
+router.post('/storage-scan/stop', (req, res) => {
+  res.json(storageStats.stopScan());
+});
+
+router.post('/clean-cache', (req, res) => {
+  const db = getDatabase();
+  const queries = createProfileQueries(db);
+  const { profileIds, all } = req.body || {};
+  let profiles;
+  if (all === true) {
+    profiles = queries.getAll();
+  } else if (Array.isArray(profileIds) && profileIds.length > 0) {
+    profiles = profileIds.map((id) => queries.getById(id)).filter(Boolean);
+    if (profiles.length === 0) {
+      throw badRequest('Профили не найдены');
+    }
+  } else {
+    throw badRequest('Укажите profileIds или all=true');
+  }
+  const result = storageStats.startClean(profiles);
+  res.status(202).json({
+    status: storageStats.getCleanState().status,
+    alreadyRunning: result.alreadyRunning,
+    total: profiles.length,
+  });
+});
+
+router.get('/clean-cache', (req, res) => {
+  res.json(storageStats.getCleanState());
+});
+
+router.post('/clean-cache/stop', (req, res) => {
+  res.json(storageStats.stopClean());
+});
+
+// ─── Папки-сироты (ТЗ-12 шаг 3) ────────────────────────────────────────────
+const profileOrphans = require('../core/profile-orphans');
+
+router.get('/orphans', async (req, res) => {
+  const db = getDatabase();
+  const profiles = createProfileQueries(db).getAll();
+  res.json(await profileOrphans.findOrphans({ profiles }));
+});
+
+router.post('/orphans/delete', async (req, res) => {
+  const { names } = req.body || {};
+  if (!Array.isArray(names) || names.length === 0) {
+    throw badRequest('Укажите names — массив имён каталогов');
+  }
+  const db = getDatabase();
+  const profiles = createProfileQueries(db).getAll();
+  res.json(await profileOrphans.deleteOrphans(names, { profiles }));
+});
+
 router.get('/:id', (req, res) => {
   const db = getDatabase();
   const profile = createProfileQueries(db).getById(req.params.id);

@@ -29,13 +29,23 @@ const app = express();
 
 app.use(express.json({ limit: '1mb' }));
 
+// Native keyboard hook (loopback + Bearer) шлёт каждое нажатие/отпускание
+// клавиши отдельным POST — при обычном вводе с автоповтором это сотни
+// запросов в минуту. Общий лимитер 500/мин отбивал их 429 RATE_LIMIT,
+// и синхронизация клавиатуры умирала (мышь идёт через WS и не лимитируется).
+// Input-эндпоинт исключён из общего лимитера; authMiddleware остаётся.
+function isRateLimitExempt(req) {
+  const full = (req.baseUrl || '') + (req.path || '');
+  return req.path === '/health' || full === '/api/multi-control/os-keyboard';
+}
+
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 500,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Слишком много запросов', code: 'RATE_LIMIT' },
-  skip: (req) => req.path === '/health',
+  skip: isRateLimitExempt,
 });
 
 app.use('/api/', apiLimiter);
@@ -75,4 +85,4 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Внутренняя ошибка сервера', code: 'INTERNAL_ERROR' });
 });
 
-module.exports = { app, setupWebSocket };
+module.exports = { app, setupWebSocket, isRateLimitExempt };

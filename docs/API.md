@@ -163,6 +163,124 @@ Endpoint получает профиль и связанный прокси из
 
 ---
 
+### POST /api/profiles/storage-scan
+
+Запустить фоновый скан размеров папок профилей (корень — настроенная `profiles_dir` или дефолт). Пересчёт запускается только явно; результат кэшируется в памяти Core. Одновременно активен один скан.
+
+**Ответ (202):** `{ "status": "running", "alreadyRunning": false }`
+
+---
+
+### GET /api/profiles/storage-scan
+
+Статус/прогресс/результат скана.
+
+**Ответ (200):**
+```json
+{
+  "status": "idle | running | done | stopped | error",
+  "progress": { "done": 3, "total": 200, "bytes": 123456, "files": 9000, "current": "uuid-..." },
+  "result": {
+    "scannedAt": "2026-11-20T12:00:00.000Z",
+    "root": "C:\\...\\profiles",
+    "totalBytes": 123456,
+    "totalFiles": 9000,
+    "stopped": false,
+    "entries": [
+      { "name": "uuid-...", "path": "...", "bytes": 1000, "files": 50, "profileId": "uuid-...", "profileName": "Account 1" }
+    ]
+  },
+  "error": null,
+  "startedAt": "...",
+  "finishedAt": "..."
+}
+```
+Каталоги без записи в БД имеют `profileId: null` (используется для поиска папок-сирот).
+
+---
+
+### POST /api/profiles/storage-scan/stop
+
+Остановить скан. Частичный результат сохраняется с `result.stopped: true`.
+
+**Ответ (200):** текущее состояние скана.
+
+---
+
+### POST /api/profiles/clean-cache
+
+Массовая очистка кэшей **группы A** (регенерируемые кэши Chromium: `Default/Cache`, `Default/Code Cache`, `Default/GPUCache`, `Default/DawnGraphiteCache`, `Default/DawnWebGPUCache`, `GrShaderCache`, `ShaderCache`, `GraphiteDawnCache`, `BrowserMetrics`, `Crashpad`). Данные сессий/авторизации (Cookies, Local/Session Storage, IndexedDB, Service Worker, Login Data, расширения, Preferences и т.п.) не трогаются никогда. Фоновая операция с прогрессом и отменой; running/starting профили пропускаются с причиной; ошибка одного профиля не прерывает остальные.
+
+**Тело запроса:** `{ "profileIds": ["uuid-1", "uuid-2"] }` или `{ "all": true }`
+
+**Ответ (202):** `{ "status": "running", "alreadyRunning": false, "total": 2 }`
+**Ответ (400):** не указаны profileIds/all, или профили не найдены.
+
+---
+
+### GET /api/profiles/clean-cache
+
+Статус/прогресс/результаты массовой очистки.
+
+**Ответ (200):**
+```json
+{
+  "status": "idle | running | done | stopped | error",
+  "progress": { "done": 1, "total": 2 },
+  "results": [
+    { "profileId": "uuid-1", "name": "Account 1", "status": "cleaned", "freedBytes": 1048576 },
+    { "profileId": "uuid-2", "name": "Account 2", "status": "skipped", "reason": "profile_running" }
+  ]
+}
+```
+
+---
+
+### POST /api/profiles/clean-cache/stop
+
+Остановить массовую очистку. Обработанные результаты сохраняются.
+
+**Ответ (200):** текущее состояние операции.
+
+---
+
+### GET /api/profiles/orphans
+
+Список папок-сирот: каталоги в корне профилей без записи в БД и не referenced через `profile_path`. Размеры — из кэша скана статистики (`null`, если скана не было). Symlink-каталоги не показываются.
+
+**Ответ (200):**
+```json
+{
+  "root": "C:\\...\\profiles",
+  "orphans": [
+    { "name": "uuid-...", "path": "...", "isUuid": true, "mtime": "2026-11-01T...", "bytes": 12345 },
+    { "name": "old-junk", "path": "...", "isUuid": false, "mtime": "...", "bytes": null }
+  ]
+}
+```
+
+---
+
+### POST /api/profiles/orphans/delete
+
+Удалить выбранные папки-сироты. Guards: имя — одиночный каталог без traversal/разделителей; только внутри корня; корень не удаляется; каталоги профилей из БД и referenced через `profile_path` отвергаются; symlink/junction отвергаются. Каждый каталог удаляется независимо, отчёт per-name.
+
+**Тело запроса:** `{ "names": ["uuid-...", "old-junk"] }`
+
+**Ответ (200):**
+```json
+{
+  "root": "...",
+  "results": [
+    { "name": "uuid-...", "deleted": true },
+    { "name": "old-junk", "deleted": false, "error": "Каталог referenced через profile_path" }
+  ]
+}
+```
+**Ответ (400):** names не указан или пуст.
+
+---
+
 ### GET /api/profiles/:id
 
 Получить профиль по ID.
@@ -773,12 +891,13 @@ Backend повторно валидирует, что все переданны�
 
 ### POST /api/browser/:id/clean
 
-Очистить кэш профиля. Доступно только для остановленных профилей.
+Очистить кэши профиля (группа A — тот же список, что у массовой очистки `/api/profiles/clean-cache`). Доступно только для остановленных профилей. Данные сессий/авторизации не трогаются.
 
 **Ответ (200):**
 ```json
 {
-  "status": "cleaned"
+  "status": "cleaned",
+  "freedBytes": 1048576
 }
 ```
 
@@ -1606,6 +1725,8 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "defaultScheduleMaxAttempts": 3,
   "defaultRetryParallelLimit": 1,
   "browserStartParallel": 3,
+  "taskStartDelayMin": 0,
+  "taskStartDelayMax": 0,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
@@ -1642,6 +1763,12 @@ an array of strings", "code": "BAD_REQUEST" }`.
 массового старта выбранных профилей; на automation-runs не влияет (у них свои лимиты).
 Некорректное значение в конфиге откатывается к дефолту 3.
 
+`taskStartDelayMin`, `taskStartDelayMax` — случайная задержка старта профилей в
+автоматизации (`system_config.task_start_delay_min/max`, целые секунды 0..3600,
+по умолчанию 0/0 = выключено). Global pacer очереди executor'а: между стартами
+любых двух профилей (все прогоны) выдерживается случайная пауза N1..N2 секунд —
+два профиля не стартуют одновременно. На ручной массовый старт из GUI не влияет.
+
 `telegramEnabled`, `telegramHasToken`, `telegramChatIds` — состояние Telegram-уведомлений
 (`system_config.telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids`). Сам токен
 в ответ **не возвращается** — только признак `telegramHasToken`. `telegramChatIds` —
@@ -1673,6 +1800,8 @@ an array of strings", "code": "BAD_REQUEST" }`.
   "default_schedule_max_attempts": 3,
   "default_retry_parallel_limit": 2,
   "browser_start_parallel": 3,
+  "task_start_delay_min": 3,
+  "task_start_delay_max": 10,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
   "telegram_chat_ids": ["123456789", "-1001234567890"],
@@ -1696,6 +1825,8 @@ an array of strings", "code": "BAD_REQUEST" }`.
 
 **Ответ (400):** `proxy_check_parallel` вне диапазона 1..10 — значение не сохраняется.
 Аналогично `browser_start_parallel` вне 1..10.
+`task_start_delay_min`/`task_start_delay_max` — целые 0..3600, min ≤ max (с учётом
+сохранённого второго значения при частичном PUT); иначе 400.
 Аналогично `default_run_parallel_limit`/`default_schedule_parallel_limit` и
 `default_retry_parallel_limit` вне 1..20 и `default_schedule_max_attempts` вне 1..5. Каждое
 поле опционально независимо.
@@ -1789,6 +1920,62 @@ WS-GUI не меняются.
   "version": "146.0.7680.177"
 }
 ```
+
+---
+
+### GET /api/settings/backups
+
+Список бэкапов БД (`backups/app_*.db`, создаются при каждом старте Core, ротация 7 дней).
+
+**Ответ (200):**
+```json
+{
+  "backups": [
+    { "name": "app_20261120_120000.db", "bytes": 123456, "mtime": "2026-11-20T12:00:00.000Z" }
+  ]
+}
+```
+
+---
+
+### POST /api/settings/backups/create
+
+Создать свежий hot-backup текущей БД (better-sqlite3 backup API).
+
+**Ответ (200):** `{ "name": "app_....db", "bytes": 123456, "mtime": "..." }`
+
+---
+
+### POST /api/settings/backups/restore
+
+Подготовить безопасное восстановление БД из файла. Последовательность: валидация кандидата (read-only `integrity_check`, наличие таблиц `profiles`, `system_config`, `projects`, `runs`) → guard (запущенные профили/активные прогоны запрещают восстановление) → safety-бэкап текущей БД → staged-копия + маркер `restore/pending.json`. **Свап выполняется только на следующем старте Core** (до открытия БД); при ошибке — автоматический откат на safety-бэкап. После ответа GUI должен перезапустить Core (IPC `core:restart`).
+
+**Тело запроса:** `{ "filePath": "C:\\path\\to\\backup.db" }` (абсолютный путь)
+
+**Ответ (200):** `{ "status": "staged", "restartRequired": true, "safetyBackup": "C:\\...\\backups\\app_....db" }`
+**Ответ (400):** путь не абсолютный / файл не найден / бэкап невалиден (причина в `error`).
+**Ответ (409):** есть running/starting профили или активные прогоны.
+
+---
+
+### GET /api/settings/backups/restore-status
+
+Результат последнего восстановления (читается после рестарта Core).
+
+**Ответ (200):**
+```json
+{
+  "result": {
+    "status": "restored | failed",
+    "at": "2026-11-20T12:05:00.000Z",
+    "sourcePath": "...",
+    "safetyBackup": "...",
+    "error": null,
+    "rolledBack": false
+  }
+}
+```
+`result: null` — восстановлений не было.
 
 ---
 

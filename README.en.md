@@ -274,23 +274,38 @@ All isolated user data is stored at:
 ### System Directory Structure:
 
 - `app.db` — SQLite database in WAL mode. Profiles (30 columns, AES-256-GCM), proxies, cookies, projects, project_profile_config, runs, run_tasks, system_config.
-- `profiles/{UUID}/BrowserData/` — Isolated Chromium session folders (Cookies, LocalStorage, Cache). The profiles root is configurable: Settings → Automation → "Profiles folder" (the "Default" button restores the standard path). Data is NOT moved automatically — move it manually; changing is blocked while profiles are running. The setting is stored in `app.db` and survives an app reinstall.
+- `profiles/{UUID}/BrowserData/` — Isolated Chromium session folders (Cookies, LocalStorage, Cache). The profiles root is configurable: Settings → Storage → "Profiles folder" (the "Default" button restores the standard path). Data is NOT moved automatically — move it manually; changing is blocked while profiles are running. The setting is stored in `app.db` and survives an app reinstall.
 - `extensions/` — Installed Chrome extensions.
 - `logs/core.log` — General system logs (Pino JSON).
 - `logs/profile_[ID].log` — Individual automation session telemetry.
 
 ---
 
+## Settings Tabs and Interface Scale
+
+The Settings page is split into tabs: **General** (server/token, theme, language, scale), **Automation** (stAuto0/Python paths, limits, Telegram, projects), **Storage** (profiles folder), **Browser** (CloakBrowser path).
+
+Interface scale 50–200%: hotkeys **Ctrl+=** (zoom in), **Ctrl−** (zoom out), **Ctrl+0** (reset) and a slider in General. The value persists across launches. Fonts, icons and grids of the whole MultiManager window scale together; browser profiles are not affected.
+
 ## Storage Paths, Runs UX and Window Sync (v1.9.0)
 
-- **CloakBrowser path** — Settings → Automation → "CloakBrowser (chrome.exe)": an explicit path to the browser executable; the "Default" button restores auto-detection in `~/.cloakbrowser`. If the configured file is missing, profile launch fails with a clear error (no silent fallback).
+- **CloakBrowser path** — Settings → Browser → "CloakBrowser (chrome.exe)": an explicit path to the browser executable; the "Default" button restores auto-detection in `~/.cloakbrowser`. If the configured file is missing, profile launch fails with a clear error (no silent fallback). The built-in GUI installer (first-run dialog or Settings → Browser → "Install / Update CloakBrowser") works **without system Node.js/npm**; the Browser tab also shows diagnostics (CloakBrowser, CLI, Node.js, npm).
 - **Run errors** — hovering a red cell shows a short error message; clicking opens a modal with the full error text, task metadata and an "Open log" button (both Runs and History grids).
-- **Bulk profile start** — selected profiles start in parallel; the concurrency limit is configured in Settings → Automation (1–10, default 3). One profile's failure does not stop the others.
+- **Bulk profile start** — selected profiles start in parallel; the concurrency limit is configured in Settings → Automation (1–10, default 3). One profile's failure does not stop the others. Automation runs additionally support a random start delay (Settings → Automation, min–max seconds, 0/0 = off): a global pacer keeps N1..N2 seconds between any two profile starts so profiles never start simultaneously.
 - **Window arrangement** — Grid/Cascade/Focus use WinAPI directly on Windows (milliseconds instead of a per-window PowerShell spawn); the PowerShell path remains as a fallback.
 - **Sync button** — clicking Sync starts synchronization immediately with the top-left window as master; hovering opens the master picker. Slaves connect in parallel and window focusing is batched.
 - **Master auto-promotion** — if the master window is closed (browser close button or profile stop via MM), the window to its right becomes the new master; if none on the right, the leftmost window of the next row below; otherwise the top-left of the remaining windows. The GUI shows a master-changed message; when no windows remain, sync stops.
 
 ---
+
+## Storage Maintenance
+
+Settings → **Storage** tab:
+
+- **Storage statistics** — a modal with profile folder sizes (total and per profile, file counts). Recalculation starts **only via the Recalculate button**: a background scan with progress and stop; the result is cached — opening the modal shows the last scan, no auto-rescan (200 profiles × hundreds of thousands of files are never scanned implicitly).
+- **Clean cache** — a modal to select profiles (individually or all). Only regenerable group A caches are removed: `Cache`, `Code Cache`, `GPUCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `GrShaderCache`, `ShaderCache`, `GraphiteDawnCache`, `BrowserMetrics`, `Crashpad`. Cookies, Local/Session Storage, IndexedDB, Service Worker, Login Data, extensions and Preferences are **never touched**. Running profiles are skipped; the operation runs in the background with progress, stop and a freed-space report.
+- **Folders without a DB record** — directories in the profiles root that are not in the database (and not used via an individual profile path). Listed with sizes from the statistics scan; selective or bulk deletion with confirmation. A live profile's directory, a referenced directory, a symlink or the root itself can never be deleted.
+- **Database backups** — backup list (created on every Core start, kept 7 days), "Create and download", "Restore from file". Restore is safe: file validation → safety backup of the current DB → Core restart → swap at startup; on error — automatic rollback. Forbidden while profiles are running or runs are active.
 
 ## Testing
 

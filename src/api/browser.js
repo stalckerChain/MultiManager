@@ -6,6 +6,7 @@ const path = require('path');
 const { getDatabase, createProfileQueries, createProxyQueries, createLogQueries } = require('../db');
 const { checkProxy, rotateProxy, getTimezoneByIp } = require('../proxy');
 const { getBrowserDataDir, getExtensionsFromProfileDir } = require('../core/profile-path');
+const { cleanProfileCaches } = require('../core/storage-stats');
 const { logger, createProfileLogger, appendRunStage, resolveRunLogPath } = require('../logger');
 const { broadcastStatus } = require('../core/websocket');
 const { humanType } = require('../typing');
@@ -954,16 +955,11 @@ router.post('/:id/clean', asyncHandler(async (req, res) => {
   }
 
   const profileDir = getBrowserDataDir(profile);
-  const cacheDirs = ['Cache', 'Code Cache', 'GPUCache'];
+  // Группа A (ТЗ-12 шаг 2): реальные пути кэшей Chromium, включая Default/.
+  // Прежний список чистил несуществующие каталоги в корне BrowserData.
+  const { freedBytes } = await cleanProfileCaches(profileDir);
 
-  for (const dir of cacheDirs) {
-    const cachePath = path.join(profileDir, dir);
-    try {
-      await fs.promises.rm(cachePath, { recursive: true, force: true });
-    } catch { /* cache cleanup failed, non-fatal */ }
-  }
-
-  res.json({ status: 'cleaned' });
+  res.json({ status: 'cleaned', freedBytes });
 }));
 
 router.get('/profile-windows', (req, res) => {

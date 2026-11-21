@@ -340,6 +340,7 @@ function migrateTables(db) {
   ensureSchedulerSchema(db);
   ensureProxyCheckParallelDefault(db);
   ensureBrowserStartParallelDefault(db);
+  ensureTaskStartDelayDefaults(db);
   ensureDefaultCreationLimitsDefaults(db);
   ensureTelegramDefaults(db);
 }
@@ -380,6 +381,7 @@ function ensureSchedulerSchema(db) {
     ensureSchedulerIndexes(db);
     ensureGlobalParallelLimitDefault(db);
     ensureBrowserStartParallelDefault(db);
+    ensureTaskStartDelayDefaults(db);
     ensureDefaultCreationLimitsDefaults(db);
     return;
   }
@@ -457,6 +459,7 @@ function ensureSchedulerSchema(db) {
 
   ensureGlobalParallelLimitDefault(db);
   ensureBrowserStartParallelDefault(db);
+  ensureTaskStartDelayDefaults(db);
   ensureDefaultCreationLimitsDefaults(db);
 
   try { require('../logger').logger.info({ backupPath: backupPath || 'memory' }, 'Scheduler destructive migration completed'); } catch (_e) { /* ignore */ }
@@ -589,6 +592,18 @@ function ensureBrowserStartParallelDefault(db) {
     const row = db.prepare("SELECT value FROM system_config WHERE key='browser_start_parallel'").get();
     if (!row) {
       db.prepare("INSERT OR IGNORE INTO system_config (key, value) VALUES ('browser_start_parallel','3')").run();
+    }
+  } catch (_e) { /* ignore */ }
+}
+
+// Задержка старта профилей в автоматизации (ТЗ-12 шаг 6): 0/0 = выключено.
+function ensureTaskStartDelayDefaults(db) {
+  try {
+    for (const key of ['task_start_delay_min', 'task_start_delay_max']) {
+      const row = db.prepare('SELECT value FROM system_config WHERE key=?').get(key);
+      if (!row) {
+        db.prepare('INSERT OR IGNORE INTO system_config (key, value) VALUES (?,?)').run(key, '0');
+      }
     }
   } catch (_e) { /* ignore */ }
 }

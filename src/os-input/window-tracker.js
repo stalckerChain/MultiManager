@@ -1,13 +1,28 @@
-const koffi = require('koffi');
 const { logger } = require('../logger');
 
-const user32 = koffi.load('user32.dll');
-const kernel32 = koffi.load('kernel32.dll');
+// Defensive lazy-init (фикс clean-Windows): koffi требует VC++ runtime
+// (msvcp140/vcruntime140/vcruntime140_1). DLL поставляются рядом с exe
+// (gui/runtime-win → extraFiles), но если koffi всё же не загрузился,
+// Core НЕ должен падать на старте — window tracking деградирует в no-op.
+let koffi = null;
+let GetForegroundWindow = null;
+let GetWindowThreadProcessId = null;
+let GetWindowTextW = null;
+let IsWindow = null;
 
-const GetForegroundWindow = user32.func('GetForegroundWindow', 'void*', []);
-const GetWindowThreadProcessId = user32.func('GetWindowThreadProcessId', 'uint32', ['void*', 'uint32*']);
-const GetWindowTextW = user32.func('GetWindowTextW', 'int', ['void*', 'uint16*', 'int']);
-const IsWindow = user32.func('IsWindow', 'int', ['void*']);
+try {
+  koffi = require('koffi');
+  const user32 = koffi.load('user32.dll');
+  const kernel32 = koffi.load('kernel32.dll');
+
+  GetForegroundWindow = user32.func('GetForegroundWindow', 'void*', []);
+  GetWindowThreadProcessId = user32.func('GetWindowThreadProcessId', 'uint32', ['void*', 'uint32*']);
+  GetWindowTextW = user32.func('GetWindowTextW', 'int', ['void*', 'uint16*', 'int']);
+  IsWindow = user32.func('IsWindow', 'int', ['void*']);
+} catch (err) {
+  koffi = null;
+  logger.warn({ err: err.message }, 'OS-INPUT: koffi недоступен — window tracking отключён, Core продолжит работу');
+}
 
 class WindowTracker {
   constructor() {
@@ -32,6 +47,7 @@ class WindowTracker {
   }
 
   getForegroundWindowInfo() {
+    if (!koffi || !GetForegroundWindow) return null;
     const hwnd = GetForegroundWindow();
     if (!hwnd) return null;
 

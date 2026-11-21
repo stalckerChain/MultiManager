@@ -65,6 +65,8 @@ router.get('/automation', async (req, res) => {
   const defaultScheduleMaxAttempts = readIntConfig(db, 'default_schedule_max_attempts', 3, 5);
   const defaultRetryParallelLimit = readIntConfig(db, 'default_retry_parallel_limit', 1, 20);
   const browserStartParallel = readIntConfig(db, 'browser_start_parallel', 3, 10);
+  const taskStartDelayMin = readIntConfig(db, 'task_start_delay_min', 0, 3600);
+  const taskStartDelayMax = readIntConfig(db, 'task_start_delay_max', 0, 3600);
 
   const telegramEnabled = (configQueries.get('telegram_enabled') || '0') === '1';
   const telegramHasToken = !!(configQueries.get('telegram_bot_token') || '').trim();
@@ -105,11 +107,11 @@ router.get('/automation', async (req, res) => {
     cloakbrowserPathDetected = await require('./browser').getBrowserPath({ autoOnly: true });
   } catch (_e) { /* автоопределение недоступно */ }
 
-  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, defaultRetryParallelLimit, browserStartParallel, availableProjects, telegramEnabled, telegramHasToken, telegramChatIds, profilesDir, profilesDirDefault, cloakbrowserPath, cloakbrowserPathDetected });
+  res.json({ stAuto0Path, pythonPath, parallelLimit, globalParallelLimit, proxyCheckParallel, defaultRunParallelLimit, defaultScheduleParallelLimit, defaultScheduleMaxAttempts, defaultRetryParallelLimit, browserStartParallel, taskStartDelayMin, taskStartDelayMax, availableProjects, telegramEnabled, telegramHasToken, telegramChatIds, profilesDir, profilesDirDefault, cloakbrowserPath, cloakbrowserPathDetected });
 });
 
 router.put('/automation', (req, res) => {
-  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts, default_retry_parallel_limit, telegram_enabled, telegram_bot_token, telegram_chat_ids, profiles_dir, cloakbrowser_path, browser_start_parallel } = req.body;
+  let { stAuto0Path, pythonPath, parallelLimit, global_parallel_limit, proxy_check_parallel, default_run_parallel_limit, default_schedule_parallel_limit, default_schedule_max_attempts, default_retry_parallel_limit, telegram_enabled, telegram_bot_token, telegram_chat_ids, profiles_dir, cloakbrowser_path, browser_start_parallel, task_start_delay_min, task_start_delay_max } = req.body;
   // support both naming conventions
   if (global_parallel_limit === undefined && parallelLimit !== undefined) global_parallel_limit = parallelLimit;
 
@@ -163,6 +165,32 @@ router.put('/automation', (req, res) => {
       return res.status(400).json({ error: 'browser_start_parallel must be integer 1..10' });
     }
     configQueries.set('browser_start_parallel', String(n));
+  }
+
+  // Случайная задержка старта профилей в автоматизации (ТЗ-12 шаг 6).
+  // 0/0 = выключено; min <= max; каждое поле независимо опционально.
+  if (task_start_delay_min !== undefined || task_start_delay_max !== undefined) {
+    let newMin = readIntConfig(db, 'task_start_delay_min', 0, 3600);
+    let newMax = readIntConfig(db, 'task_start_delay_max', 0, 3600);
+    if (task_start_delay_min !== undefined) {
+      const n = parseInt(task_start_delay_min, 10);
+      if (!Number.isInteger(n) || n < 0 || n > 3600) {
+        return res.status(400).json({ error: 'task_start_delay_min must be integer 0..3600' });
+      }
+      newMin = n;
+    }
+    if (task_start_delay_max !== undefined) {
+      const n = parseInt(task_start_delay_max, 10);
+      if (!Number.isInteger(n) || n < 0 || n > 3600) {
+        return res.status(400).json({ error: 'task_start_delay_max must be integer 0..3600' });
+      }
+      newMax = n;
+    }
+    if (newMin > newMax) {
+      return res.status(400).json({ error: 'task_start_delay_min must be <= task_start_delay_max' });
+    }
+    configQueries.set('task_start_delay_min', String(newMin));
+    configQueries.set('task_start_delay_max', String(newMax));
   }
 
   // --- Пути хранения (ТЗ-11) ---
@@ -331,6 +359,44 @@ router.put('/cloakbrowser-version', (req, res) => {
   logger.info({ version: current }, 'CloakBrowser version updated');
 
   res.json({ status: 'success', version: current });
+});
+
+// ─── Бэкапы БД (ТЗ-12 шаг 4) ───────────────────────────────────────────────
+const backup = require('../backup');
+
+router.get('/backups', (req, res) => {
+  res.json({ backups: backup.listBackups() });
+});
+
+router.post('/backups/create', async (req, res) => {
+  const db = getDatabase();
+  const backupPath = await backup.performBackup(db);
+  const st = fs.statSync(backupPath);
+  res.json({ name: path.basename(backupPath), bytes: st.size, mtime: st.mtime.toISOString() });
+});
+
+router.post('/backups/restore', async (req, res) => {
+  const { filePath } = req.body || {};
+  if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
+    return res.status(400).json({ error: 'Укажите абсолютный filePath к файлу бэкапа' });
+  }
+  const check = backup.validateBackupCandidate(filePath);
+  if (!check.ok) {
+    return res.status(400).json({ error: `Бэкап невалиден: ${check.error}` });
+  }
+  const db = getDatabase();
+  const runningProfiles = createProfileQueries(db).getAll()
+    .some((p) => p.status === 'running' || p.status === 'starting');
+  const activeRuns = db.prepare("SELECT COUNT(*) AS c FROM runs WHERE status = 'running'").get().c > 0;
+  if (runningProfiles || activeRuns) {
+    return res.status(409).json({ error: 'Восстановление запрещено при запущенных профилях или активных прогонах' });
+  }
+  const result = await backup.stageRestore(filePath, db);
+  res.json(result);
+});
+
+router.get('/backups/restore-status', (req, res) => {
+  res.json({ result: backup.getRestoreStatus() });
 });
 
 module.exports = router;

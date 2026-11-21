@@ -150,6 +150,124 @@ Get all profiles.
 
 ---
 
+### POST /api/profiles/storage-scan
+
+Start a background scan of profile folder sizes (root = configured `profiles_dir` or default). Recalculation starts only explicitly; the result is cached in Core memory. One active scan at a time.
+
+**Response (202):** `{ "status": "running", "alreadyRunning": false }`
+
+---
+
+### GET /api/profiles/storage-scan
+
+Scan status/progress/result.
+
+**Response (200):**
+```json
+{
+  "status": "idle | running | done | stopped | error",
+  "progress": { "done": 3, "total": 200, "bytes": 123456, "files": 9000, "current": "uuid-..." },
+  "result": {
+    "scannedAt": "2026-11-20T12:00:00.000Z",
+    "root": "C:\\...\\profiles",
+    "totalBytes": 123456,
+    "totalFiles": 9000,
+    "stopped": false,
+    "entries": [
+      { "name": "uuid-...", "path": "...", "bytes": 1000, "files": 50, "profileId": "uuid-...", "profileName": "Account 1" }
+    ]
+  },
+  "error": null,
+  "startedAt": "...",
+  "finishedAt": "..."
+}
+```
+Directories without a DB record have `profileId: null` (used for orphan-folder detection).
+
+---
+
+### POST /api/profiles/storage-scan/stop
+
+Stop the scan. The partial result is kept with `result.stopped: true`.
+
+**Response (200):** current scan state.
+
+---
+
+### POST /api/profiles/clean-cache
+
+Bulk clean of **group A** caches (regenerable Chromium caches: `Default/Cache`, `Default/Code Cache`, `Default/GPUCache`, `Default/DawnGraphiteCache`, `Default/DawnWebGPUCache`, `GrShaderCache`, `ShaderCache`, `GraphiteDawnCache`, `BrowserMetrics`, `Crashpad`). Session/auth data (Cookies, Local/Session Storage, IndexedDB, Service Worker, Login Data, extensions, Preferences, etc.) is NEVER touched. Background operation with progress and stop; running/starting profiles are skipped with a reason; one profile's error does not stop the others.
+
+**Request body:** `{ "profileIds": ["uuid-1", "uuid-2"] }` or `{ "all": true }`
+
+**Response (202):** `{ "status": "running", "alreadyRunning": false, "total": 2 }`
+**Response (400):** profileIds/all missing, or profiles not found.
+
+---
+
+### GET /api/profiles/clean-cache
+
+Bulk clean status/progress/results.
+
+**Response (200):**
+```json
+{
+  "status": "idle | running | done | stopped | error",
+  "progress": { "done": 1, "total": 2 },
+  "results": [
+    { "profileId": "uuid-1", "name": "Account 1", "status": "cleaned", "freedBytes": 1048576 },
+    { "profileId": "uuid-2", "name": "Account 2", "status": "skipped", "reason": "profile_running" }
+  ]
+}
+```
+
+---
+
+### POST /api/profiles/clean-cache/stop
+
+Stop the bulk clean. Processed results are kept.
+
+**Response (200):** current operation state.
+
+---
+
+### GET /api/profiles/orphans
+
+Orphan folders: directories in the profiles root without a DB record and not referenced via `profile_path`. Sizes come from the statistics scan cache (`null` if no scan). Symlink directories are not listed.
+
+**Response (200):**
+```json
+{
+  "root": "C:\\...\\profiles",
+  "orphans": [
+    { "name": "uuid-...", "path": "...", "isUuid": true, "mtime": "2026-11-01T...", "bytes": 12345 },
+    { "name": "old-junk", "path": "...", "isUuid": false, "mtime": "...", "bytes": null }
+  ]
+}
+```
+
+---
+
+### POST /api/profiles/orphans/delete
+
+Delete selected orphan folders. Guards: name must be a single directory without traversal/separators; inside the root only; the root itself is never deleted; directories belonging to DB profiles or referenced via `profile_path` are refused; symlinks/junctions are refused. Each directory is deleted independently, per-name report.
+
+**Request body:** `{ "names": ["uuid-...", "old-junk"] }`
+
+**Response (200):**
+```json
+{
+  "root": "...",
+  "results": [
+    { "name": "uuid-...", "deleted": true },
+    { "name": "old-junk", "deleted": false, "error": "Referenced via profile_path" }
+  ]
+}
+```
+**Response (400):** names missing or empty.
+
+---
+
 ### GET /api/profiles/:id
 
 Get profile by ID.
@@ -729,12 +847,13 @@ Get browser status.
 
 ### POST /api/browser/:id/clean
 
-Clean profile cache. Only available for stopped profiles.
+Clean profile caches (group A — the same list as the bulk `/api/profiles/clean-cache`). Only available for stopped profiles. Session/auth data is never touched.
 
 **Response (200):**
 ```json
 {
-  "status": "cleaned"
+  "status": "cleaned",
+  "freedBytes": 1048576
 }
 ```
 
@@ -1512,6 +1631,8 @@ If paths are not configured in the database, default values are used:
   "defaultScheduleMaxAttempts": 3,
   "defaultRetryParallelLimit": 1,
   "browserStartParallel": 3,
+  "taskStartDelayMin": 0,
+  "taskStartDelayMax": 0,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
@@ -1547,6 +1668,12 @@ the config falls back to the default 1.
 for selected profiles; automation runs are unaffected (they have their own limits).
 An invalid config value falls back to the default 3.
 
+`taskStartDelayMin`, `taskStartDelayMax` — random profile start delay in automation
+(`system_config.task_start_delay_min/max`, integer seconds 0..3600, default 0/0 = off).
+The executor queue's global pacer keeps a random N1..N2 second pause between the starts
+of any two profiles (all runs) — two profiles never start simultaneously. The manual
+bulk start from the GUI is unaffected.
+
 `telegramEnabled`, `telegramHasToken`, `telegramChatIds` — state of Telegram notifications
 (`system_config.telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids`). The token
 itself is **not returned** — only the `telegramHasToken` flag. `telegramChatIds` is the
@@ -1577,6 +1704,8 @@ Update automation settings (paths, parallelLimit, proxy_check_parallel). If path
   "default_schedule_max_attempts": 3,
   "default_retry_parallel_limit": 2,
   "browser_start_parallel": 3,
+  "task_start_delay_min": 3,
+  "task_start_delay_max": 10,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
   "telegram_chat_ids": ["123456789", "-1001234567890"],
@@ -1600,6 +1729,8 @@ stored value):
 
 **Response (400):** `proxy_check_parallel` outside 1..10 — the value is not saved.
 Likewise `browser_start_parallel` outside 1..10.
+`task_start_delay_min`/`task_start_delay_max` — integers 0..3600, min ≤ max (considering
+the stored second value on a partial PUT); otherwise 400.
 Likewise `default_run_parallel_limit`/`default_schedule_parallel_limit` and
 `default_retry_parallel_limit` outside 1..20 and `default_schedule_max_attempts` outside
 1..5. Each field is independently optional.
@@ -1692,6 +1823,62 @@ Set CloakBrowser version manually. Send `{"version": ""}` to reset to auto-detec
   "version": "146.0.7680.177"
 }
 ```
+
+---
+
+### GET /api/settings/backups
+
+List of DB backups (`backups/app_*.db`, created on every Core start, 7-day retention).
+
+**Response (200):**
+```json
+{
+  "backups": [
+    { "name": "app_20261120_120000.db", "bytes": 123456, "mtime": "2026-11-20T12:00:00.000Z" }
+  ]
+}
+```
+
+---
+
+### POST /api/settings/backups/create
+
+Create a fresh hot backup of the current DB (better-sqlite3 backup API).
+
+**Response (200):** `{ "name": "app_....db", "bytes": 123456, "mtime": "..." }`
+
+---
+
+### POST /api/settings/backups/restore
+
+Stage a safe DB restore from a file. Sequence: candidate validation (read-only `integrity_check`, required tables `profiles`, `system_config`, `projects`, `runs`) → guard (running profiles/active runs forbid restore) → safety backup of the current DB → staged copy + marker `restore/pending.json`. **The swap happens only on the next Core start** (before the DB is opened); on error — automatic rollback to the safety backup. After the response the GUI must restart Core (IPC `core:restart`).
+
+**Request body:** `{ "filePath": "C:\\path\\to\\backup.db" }` (absolute path)
+
+**Response (200):** `{ "status": "staged", "restartRequired": true, "safetyBackup": "C:\\...\\backups\\app_....db" }`
+**Response (400):** path not absolute / file missing / invalid backup (reason in `error`).
+**Response (409):** running/starting profiles or active runs exist.
+
+---
+
+### GET /api/settings/backups/restore-status
+
+Result of the last restore (read after the Core restart).
+
+**Response (200):**
+```json
+{
+  "result": {
+    "status": "restored | failed",
+    "at": "2026-11-20T12:05:00.000Z",
+    "sourcePath": "...",
+    "safetyBackup": "...",
+    "error": null,
+    "rolledBack": false
+  }
+}
+```
+`result: null` — no restore has happened.
 
 ---
 

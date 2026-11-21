@@ -19,6 +19,13 @@ function log(level, ...args) {
 
 const NODE_PATH = process.execPath;
 
+// ТЗ-12 шаг 5: Electron-бинарник должен исполнять CLI как чистый Node.
+// Без ELECTRON_RUN_AS_NODE spawn открывает второй экземпляр приложения,
+// который умирает на single-instance lock — установка «молча не работает».
+function buildCliEnv(baseEnv) {
+  return { ...baseEnv, ELECTRON_RUN_AS_NODE: '1' };
+}
+
 function getCloakBrowserCli() {
   const candidates = [
     path.join(process.resourcesPath, 'app.asar', 'node_modules', 'cloakbrowser', 'dist', 'cli.js'),
@@ -74,7 +81,7 @@ async function runCloakBrowserCli(args, timeout = 15000) {
       timeout,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, PATH: `${path.dirname(NODE_PATH)};${process.env.PATH || ''}` },
+      env: buildCliEnv({ ...process.env, PATH: `${path.dirname(NODE_PATH)};${process.env.PATH || ''}` }),
     });
 
     let stdout = '';
@@ -104,6 +111,16 @@ async function installBrowser(mainWindow) {
     cachedBrowserPath = null;
     const binPath = await getBrowserPath();
 
+    if (!binPath) {
+      // CLI завершился, но бинарник не найден — это НЕ успех (ТЗ-12 шаг 5).
+      const msg = 'CloakBrowser CLI завершился, но браузер не найден в ~/.cloakbrowser. Подробности в логе приложения.';
+      log('ERROR', msg, 'stdout:', stdout);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('browser:install-complete', { success: false, error: msg });
+      }
+      return null;
+    }
+
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('browser:install-complete', { success: true, path: binPath });
     }
@@ -120,6 +137,41 @@ async function installBrowser(mainWindow) {
   }
 }
 
+// Диагностика (ТЗ-12 шаг 5): системные node/npm нужны только для ручного
+// npx-пути; встроенный установщик работает без них (Electron as Node).
+async function getDiagnostics() {
+  const { exec } = require('child_process');
+  const execAsync = promisify(exec);
+  async function probe(cmd) {
+    try {
+      const { stdout } = await execAsync(cmd, { timeout: 10000, windowsHide: true });
+      return { installed: true, version: stdout.trim().split('\n')[0] };
+    } catch (_e) {
+      return { installed: false };
+    }
+  }
+  const node = await probe('node --version');
+  const npm = await probe('npm --version');
+  const cliPath = getCloakBrowserCli();
+  const cli = { found: Boolean(cliPath), path: cliPath || null };
+  if (cliPath) {
+    try {
+      const { stdout } = await runCloakBrowserCli(['info', '--quick', '--json'], 20000);
+      try { cli.info = JSON.parse(stdout); } catch (_e) { cli.infoRaw = stdout.slice(0, 2000); }
+    } catch (err) {
+      cli.error = err.message;
+    }
+  }
+  const binPath = await getBrowserPath();
+  const versionMatch = binPath && binPath.match(/chromium-([\d.]+)/);
+  return {
+    node,
+    npm,
+    cli,
+    browser: { installed: Boolean(binPath), path: binPath || null, version: versionMatch ? versionMatch[1] : null },
+  };
+}
+
 function setupBrowserManager(mainWindow) {
   ipcMain.handle('browser:check', async () => {
     const browserPath = await getBrowserPath();
@@ -134,9 +186,13 @@ function setupBrowserManager(mainWindow) {
     return await getBrowserPath();
   });
 
+  ipcMain.handle('browser:diagnostics', async () => {
+    return await getDiagnostics();
+  });
+
   getBrowserPath().then(p => {
     log('INFO', 'Browser manager initialized, path:', p || 'NOT FOUND');
   });
 }
 
-module.exports = { setupBrowserManager, getBrowserPath };
+module.exports = { setupBrowserManager, getBrowserPath, buildCliEnv, getDiagnostics };

@@ -14,6 +14,18 @@ const explicitToken = tokenArg ? tokenArg.split('=')[1] : (process.env.API_TOKEN
 const port = portArg ? parseInt(portArg.split('=')[1], 10) : (process.env.PORT || 3000);
 
 let schedulerStarted = false;
+
+// Безопасное восстановление БД (ТЗ-12 шаг 4): если есть staged-маркер,
+// свап происходит ДО открытия БД (единственный владелец — стартовый путь).
+// При ошибке — откат на safety-бэкап; результат в restore/result.json.
+try {
+  const { applyPendingRestore } = require('./backup');
+  const { getDataDir } = require('./core/data-dir');
+  applyPendingRestore(getDataDir());
+} catch (err) {
+  logger.error({ err: err.message }, 'Restore swap failed (startup continues)');
+}
+
 try {
   initDatabase();
 } catch (err) {

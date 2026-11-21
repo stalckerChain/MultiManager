@@ -271,23 +271,38 @@ requests.post(f"{BASE}/api/browser/{profile['id']}/stop", headers=HEADERS)
 ### 系统目录结构：
 
 - `app.db` — WAL 模式的 SQLite 数据库。配置文件（30 列，AES-256-GCM）、代理、Cookie、项目、项目配置矩阵、运行、运行任务、system_config。
-- `profiles_data/` — 隔离的 Chromium 会话文件夹（每个账户的 `BrowserData/`：Cookies、LocalStorage、Cache）。配置文件根目录可配置：Settings → Automation →「配置文件文件夹」（「恢复默认」按钮恢复标准路径）。数据不会自动迁移，请手动迁移；有配置文件运行时禁止更改。设置保存在 `app.db` 中，重新安装应用后仍然有效。
+- `profiles_data/` — 隔离的 Chromium 会话文件夹（每个账户的 `BrowserData/`：Cookies、LocalStorage、Cache）。配置文件根目录可配置：Settings → 存储 →「配置文件文件夹」（「恢复默认」按钮恢复标准路径）。数据不会自动迁移，请手动迁移；有配置文件运行时禁止更改。设置保存在 `app.db` 中，重新安装应用后仍然有效。
 - `extensions/` — 已安装的 Chrome 扩展。
 - `logs/core.log` — 通用系统日志（Pino JSON）。
 - `logs/profile_[ID].log` — 各自动化会话的独立遥测日志。
 
 ---
 
+## 设置标签页与界面缩放
+
+设置页面分为标签页：**常规**（服务器/令牌、主题、语言、缩放）、**自动化**（stAuto0/Python 路径、并发限制、Telegram、项目）、**存储**（配置文件文件夹）、**浏览器**（CloakBrowser 路径）。
+
+界面缩放 50–200%：快捷键 **Ctrl+=**（放大）、**Ctrl−**（缩小）、**Ctrl+0**（重置）以及「常规」中的滑块。数值在重启后保留。整个 MultiManager 窗口的字体、图标和网格统一缩放；不影响浏览器配置文件。
+
 ## 存储路径、运行错误与窗口同步（v1.9.0）
 
-- **CloakBrowser 路径** — Settings → Automation →「CloakBrowser (chrome.exe)」：显式指定浏览器可执行文件路径；「恢复默认」按钮恢复 `~/.cloakbrowser` 自动检测。如果指定的文件丢失，配置文件启动将以明确的错误失败（不静默回退）。
+- **CloakBrowser 路径** — Settings → 浏览器 →「CloakBrowser (chrome.exe)」：显式指定浏览器可执行文件路径；「恢复默认」按钮恢复 `~/.cloakbrowser` 自动检测。如果指定的文件丢失，配置文件启动将以明确的错误失败（不静默回退）。内置 GUI 安装器（首次运行对话框或 Settings → 浏览器 →「安装 / 更新 CloakBrowser」）**不需要系统 Node.js/npm**；「浏览器」标签页还显示诊断信息（CloakBrowser、CLI、Node.js、npm）。
 - **运行错误** — 悬停红色单元格显示简短错误信息；点击打开模态窗口，显示完整错误文本、任务元数据和「打开日志」按钮（「运行」和「历史」两个网格均支持）。
-- **批量启动配置文件** — 所选配置文件并行启动；并发上限在 Settings → Automation 中配置（1–10，默认 3）。单个配置文件失败不影响其他。
+- **批量启动配置文件** — 所选配置文件并行启动；并发上限在 Settings → Automation 中配置（1–10，默认 3）。单个配置文件失败不影响其他。自动化运行还支持随机启动延迟（Settings → 自动化，最小–最大秒，0/0 = 关闭）：全局 pacer 在任意两个配置文件启动之间保持 N1..N2 秒，配置文件不会同时启动。
 - **窗口排列** — Windows 上 Grid/Cascade/Focus 直接调用 WinAPI（毫秒级，而非每个窗口启动一次 PowerShell）；PowerShell 路径保留为回退。
 - **Sync 按钮** — 点击 Sync 立即以最左上角的窗口为主窗口开始同步；悬停打开主窗口选择菜单。从窗口并行连接，窗口聚焦批量执行。
 - **主窗口自动交接** — 主窗口关闭时（浏览器关闭按钮或通过 MM 停止配置文件），其右侧的窗口成为新主窗口；右侧没有则为下一行最左侧的窗口；否则为剩余窗口中最左上角的窗口。GUI 显示主窗口更改消息；没有剩余窗口时同步停止。
 
 ---
+
+## 存储维护
+
+Settings → **存储** 标签页：
+
+- **存储统计** — 模态窗口显示配置文件文件夹大小（总计和每个配置文件、文件数）。重新计算**仅通过「重新计算」按钮**触发：带进度和停止的后台扫描；结果被缓存 — 打开窗口时显示上次扫描，不自动重新扫描（200 个配置文件 × 数十万小文件不会隐式扫描）。
+- **清理缓存** — 选择配置文件（单独或全部）的模态窗口。仅删除可再生的 A 组缓存：`Cache`、`Code Cache`、`GPUCache`、`DawnGraphiteCache`、`DawnWebGPUCache`、`GrShaderCache`、`ShaderCache`、`GraphiteDawnCache`、`BrowserMetrics`、`Crashpad`。Cookies、Local/Session Storage、IndexedDB、Service Worker、Login Data、扩展和 Preferences **绝不触碰**。运行中的配置文件会被跳过；操作在后台执行，带进度、停止和释放空间报告。
+- **无数据库记录的文件夹** — 配置文件根目录中不在数据库里的目录（也未通过配置文件单独路径使用）。列表显示来自统计扫描的大小；可选择性或批量删除，需确认。活跃配置文件的目录、被引用的目录、符号链接或根目录本身绝不会被删除。
+- **数据库备份** — 备份列表（每次 Core 启动时创建，保留 7 天）、「创建并下载」、「从文件恢复」。恢复是安全的：文件验证 → 当前数据库的安全备份 → 重启 Core → 启动时替换；出错时自动回滚。配置文件运行中或运行活跃时禁止恢复。
 
 ## 测试
 

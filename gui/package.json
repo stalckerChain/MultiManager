@@ -1,6 +1,6 @@
 {
   "name": "multimanager-gui",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "GUI for MultiManager anti-detect browser",
   "main": "src/main/index.js",
   "scripts": {
@@ -65,6 +65,13 @@
     ],
     "asarUnpack": [
       "**/*.node"
+    ],
+    "extraFiles": [
+      {
+        "from": "runtime-win",
+        "to": ".",
+        "filter": ["*.dll"]
+      }
     ],
     "afterPack": "./scripts/copy-backend.js",
     "directories": {

@@ -24,3 +24,17 @@ appStore.init().then(() => {
   console.error('[MAIN] init failed:', err);
   app.mount('#app');
 });
+
+// Масштаб GUI (ТЗ-12 шаг 1): восстанавливаем сохранённый зум и персистим
+// изменения (горячие клавиши Ctrl+=/−/0 и слайдер в настройках).
+if (window.electronAPI?.setZoom) {
+  try {
+    const saved = Number(localStorage.getItem('mm-gui-zoom'));
+    if (Number.isFinite(saved) && saved >= 0.5 && saved <= 2) {
+      window.electronAPI.setZoom(saved);
+    }
+  } catch { /* localStorage недоступен — зум по умолчанию */ }
+  window.electronAPI.onZoomChanged((factor) => {
+    try { localStorage.setItem('mm-gui-zoom', String(factor)); } catch { /* ignore */ }
+  });
+}

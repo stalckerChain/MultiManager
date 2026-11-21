@@ -197,6 +197,41 @@ if (process.platform === 'win32') {
   ipcMain.handle('get-port', () => getCorePort());
   ipcMain.handle('get-token', () => getCoreToken());
   ipcMain.handle('get-port-and-token', () => ({ port: getCorePort(), token: getCoreToken() }));
+
+  // Масштаб GUI (ТЗ-12 шаг 1): зум всего renderer, 50–200%.
+  // На браузерные профили не влияет — только окно MultiManager.
+  const clampZoomMain = (f) => {
+    const n = Number(f);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(2, Math.max(0.5, Math.round(n * 100) / 100));
+  };
+  const applyZoom = (factor) => {
+    const z = clampZoomMain(factor);
+    if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.setZoomFactor(z);
+      mainWindow.webContents.send('app:zoom-changed', z);
+    }
+    return z;
+  };
+  ipcMain.handle('app:set-zoom', (_event, factor) => applyZoom(factor));
+  ipcMain.handle('app:get-zoom', () => (
+    mainWindow && !mainWindow.webContents.isDestroyed() ? mainWindow.webContents.getZoomFactor() : 1
+  ));
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.alt || input.meta || input.shift) return;
+    const key = input.key;
+    if (key === '=' || key === '+') {
+      event.preventDefault();
+      applyZoom(mainWindow.webContents.getZoomFactor() + 0.1);
+    } else if (key === '-' || key === '_') {
+      event.preventDefault();
+      applyZoom(mainWindow.webContents.getZoomFactor() - 0.1);
+    } else if (key === '0') {
+      event.preventDefault();
+      applyZoom(1);
+    }
+  });
+
   ipcMain.handle('quit-app', async () => {
     app.isQuitting = true;
     await gracefulShutdown();
@@ -245,6 +280,31 @@ if (process.platform === 'win32') {
       title: 'Select Extension Archive',
     });
     return result.canceled ? null : result.filePaths[0];
+  });
+
+  // Бэкапы БД (ТЗ-12 шаг 4): save-dialog + копирование файла бэкапа.
+  ipcMain.handle('backup:save-as', async (_event, fileName) => {
+    if (typeof fileName !== 'string' || !/^app_[\w.-]+\.db$/.test(fileName)) {
+      throw new Error('Invalid backup file name');
+    }
+    const src = path.join(app.getPath('userData'), 'backups', fileName);
+    if (!fs.existsSync(src)) throw new Error('Backup file not found');
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save database backup',
+      defaultPath: fileName,
+      filters: [{ name: 'SQLite database', extensions: ['db'] }],
+    });
+    if (result.canceled || !result.filePath) return { saved: false };
+    fs.copyFileSync(src, result.filePath);
+    return { saved: true, path: result.filePath };
+  });
+
+  // Контролируемый рестарт Core (для восстановления БД): stop → start.
+  ipcMain.handle('core:restart', async () => {
+    log('INFO', 'core:restart requested');
+    stopCore();
+    const port = await startCore();
+    return { port, token: getCoreToken() };
   });
 
   tray = createTray(mainWindow, async () => {

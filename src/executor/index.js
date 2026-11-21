@@ -3,6 +3,7 @@ const fs = require('fs');
 const { getExtensionsDir, resolveRuntimeId } = require('../api/extensions');
 const { getBrowserDataDir } = require('../core/profile-path');
 const { appendRunStage, resolveRunLogPath, cleanupRunLogs } = require('../logger');
+const { createStartPacer } = require('./start-pacer');
 
 // Global Profile Queue — single profile may belong to only one executing process at a time
 const globalQueue = [];
@@ -10,6 +11,27 @@ const activeProfiles = new Set();
 const activeProfileToRun = new Map();
 const runActiveCounts = new Map();
 const activeItems = new Map();
+
+// Глобальный pacer стартов (ТЗ-12 шаг 6): случайная пауза N1..N2 сек между
+// стартами любых двух профилей. Настройка task_start_delay_min/max.
+const startPacer = createStartPacer();
+
+function getStartDelayRange() {
+  try {
+    const { getDatabase } = require('../db');
+    const db = getDatabase();
+    const read = (key) => {
+      const row = db.prepare('SELECT value FROM system_config WHERE key=?').get(key);
+      const n = row ? parseInt(row.value, 10) : NaN;
+      return Number.isInteger(n) ? Math.min(3600, Math.max(0, n)) : 0;
+    };
+    const min = read('task_start_delay_min');
+    const max = read('task_start_delay_max');
+    return { min: Math.min(min, max), max };
+  } catch (_e) {
+    return { min: 0, max: 0 };
+  }
+}
 
 function getGlobalParallelLimit() {
   try {
@@ -36,6 +58,13 @@ function getGlobalParallelLimit() {
 
 function processQueue() {
   while (true) {
+    // Pacer: если после последнего старта прошло меньше случайной паузы —
+    // ждём остаток одним timer'ом, новые старты не делаем.
+    const paceWait = startPacer.waitMs(getStartDelayRange);
+    if (paceWait > 0) {
+      startPacer.schedule(processQueue, paceWait);
+      break;
+    }
     const globalLimit = getGlobalParallelLimit();
     if (activeProfiles.size >= globalLimit) break;
     const candidates = [];
@@ -56,6 +85,7 @@ function processQueue() {
     activeProfileToRun.set(item.profileId, item.runId);
     activeItems.set(item.profileId, item);
     runActiveCounts.set(item.runId, (runActiveCounts.get(item.runId) || 0) + 1);
+    startPacer.noteStart(getStartDelayRange);
     // Start async execution
     (async () => {
       try {
@@ -150,6 +180,7 @@ function removeQueuedGroupsForRun(runId) {
       removed++;
     }
   }
+  if (globalQueue.length === 0) startPacer.reset();
   return removed;
 }
 
@@ -164,6 +195,7 @@ function removeQueuedGroupsForProfile(profileId) {
       try { require('../logger').logger.info({ profileId, runId: item.runId }, 'Removed queued profile group after profile deletion'); } catch (_e) { /* ignore */ }
     }
   }
+  if (globalQueue.length === 0) startPacer.reset();
   if (removed > 0) processQueue();
   return removed;
 }
@@ -174,6 +206,7 @@ function resetGlobalQueueForTests() {
   activeProfileToRun.clear();
   activeItems.clear();
   runActiveCounts.clear();
+  startPacer.reset();
 }
 
 function resetStaleTasks(db) {

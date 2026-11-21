@@ -140,6 +140,124 @@ Authorization: Bearer <token>
 
 ---
 
+### POST /api/profiles/storage-scan
+
+启动配置文件文件夹大小的后台扫描（根目录 = 已配置的 `profiles_dir` 或默认值）。仅显式触发重新计算；结果缓存在 Core 内存中。同一时间只有一个活跃扫描。
+
+**响应 (202)：** `{ "status": "running", "alreadyRunning": false }`
+
+---
+
+### GET /api/profiles/storage-scan
+
+扫描状态/进度/结果。
+
+**响应 (200)：**
+```json
+{
+  "status": "idle | running | done | stopped | error",
+  "progress": { "done": 3, "total": 200, "bytes": 123456, "files": 9000, "current": "uuid-..." },
+  "result": {
+    "scannedAt": "2026-11-20T12:00:00.000Z",
+    "root": "C:\\...\\profiles",
+    "totalBytes": 123456,
+    "totalFiles": 9000,
+    "stopped": false,
+    "entries": [
+      { "name": "uuid-...", "path": "...", "bytes": 1000, "files": 50, "profileId": "uuid-...", "profileName": "Account 1" }
+    ]
+  },
+  "error": null,
+  "startedAt": "...",
+  "finishedAt": "..."
+}
+```
+没有数据库记录的目录 `profileId: null`（用于检测孤立文件夹）。
+
+---
+
+### POST /api/profiles/storage-scan/stop
+
+停止扫描。部分结果保留，`result.stopped: true`。
+
+**响应 (200)：** 当前扫描状态。
+
+---
+
+### POST /api/profiles/clean-cache
+
+批量清理 **A 组**缓存（可再生的 Chromium 缓存：`Default/Cache`、`Default/Code Cache`、`Default/GPUCache`、`Default/DawnGraphiteCache`、`Default/DawnWebGPUCache`、`GrShaderCache`、`ShaderCache`、`GraphiteDawnCache`、`BrowserMetrics`、`Crashpad`）。会话/授权数据（Cookies、Local/Session Storage、IndexedDB、Service Worker、Login Data、扩展、Preferences 等）绝不触碰。带进度和停止的后台操作；运行中/启动中的配置文件会被跳过并给出原因；单个配置文件的错误不会中断其他。
+
+**请求体：** `{ "profileIds": ["uuid-1", "uuid-2"] }` 或 `{ "all": true }`
+
+**响应 (202)：** `{ "status": "running", "alreadyRunning": false, "total": 2 }`
+**响应 (400)：** 未提供 profileIds/all，或配置文件不存在。
+
+---
+
+### GET /api/profiles/clean-cache
+
+批量清理状态/进度/结果。
+
+**响应 (200)：**
+```json
+{
+  "status": "idle | running | done | stopped | error",
+  "progress": { "done": 1, "total": 2 },
+  "results": [
+    { "profileId": "uuid-1", "name": "Account 1", "status": "cleaned", "freedBytes": 1048576 },
+    { "profileId": "uuid-2", "name": "Account 2", "status": "skipped", "reason": "profile_running" }
+  ]
+}
+```
+
+---
+
+### POST /api/profiles/clean-cache/stop
+
+停止批量清理。已处理的结果保留。
+
+**响应 (200)：** 当前操作状态。
+
+---
+
+### GET /api/profiles/orphans
+
+孤立文件夹：配置文件根目录中没有数据库记录、也未通过 `profile_path` 引用的目录。大小来自统计扫描缓存（无扫描时为 `null`）。不列出符号链接目录。
+
+**响应 (200)：**
+```json
+{
+  "root": "C:\\...\\profiles",
+  "orphans": [
+    { "name": "uuid-...", "path": "...", "isUuid": true, "mtime": "2026-11-01T...", "bytes": 12345 },
+    { "name": "old-junk", "path": "...", "isUuid": false, "mtime": "...", "bytes": null }
+  ]
+}
+```
+
+---
+
+### POST /api/profiles/orphans/delete
+
+删除所选孤立文件夹。保护：名称必须是单个目录，不含 traversal/分隔符；仅限根目录内；根目录本身绝不删除；属于数据库配置文件或通过 `profile_path` 引用的目录会被拒绝；符号链接/junction 会被拒绝。每个目录独立删除，逐名称报告。
+
+**请求体：** `{ "names": ["uuid-...", "old-junk"] }`
+
+**响应 (200)：**
+```json
+{
+  "root": "...",
+  "results": [
+    { "name": "uuid-...", "deleted": true },
+    { "name": "old-junk", "deleted": false, "error": "通过 profile_path 引用" }
+  ]
+}
+```
+**响应 (400)：** names 缺失或为空。
+
+---
+
 ### GET /api/profiles/:id
 
 按 ID 获取配置文件。
@@ -682,12 +800,13 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 
 ### POST /api/browser/:id/clean
 
-清理配置文件缓存。仅对已停止的配置文件可用。
+清理配置文件缓存（A 组 — 与批量 `/api/profiles/clean-cache` 相同的列表）。仅对已停止的配置文件可用。会话/授权数据绝不触碰。
 
 **响应 (200)：**
 ```json
 {
-  "status": "cleaned"
+  "status": "cleaned",
+  "freedBytes": 1048576
 }
 ```
 
@@ -1428,6 +1547,8 @@ Core 向所有 WS 订阅者广播：
   "defaultScheduleMaxAttempts": 3,
   "defaultRetryParallelLimit": 1,
   "browserStartParallel": 3,
+  "taskStartDelayMin": 0,
+  "taskStartDelayMax": 0,
   "availableProjects": ["example_project", "another_project", ...],
   "telegramEnabled": false,
   "telegramHasToken": false,
@@ -1457,6 +1578,11 @@ Core 向所有 WS 订阅者广播：
 `browserStartParallel` — GUI 批量启动配置文件的并行数
 （`system_config.browser_start_parallel`，1..10，默认 3）。应用于所选配置文件的批量启动
 按钮；不影响 automation-runs（它们有自己的并行限制）。配置中的无效值回退到默认值 3。
+
+`taskStartDelayMin`、`taskStartDelayMax` — 自动化中配置文件启动的随机延迟
+（`system_config.task_start_delay_min/max`，整数秒 0..3600，默认 0/0 = 关闭）。
+executor 队列的全局 pacer：任意两个配置文件（所有运行）的启动之间保持随机 N1..N2 秒
+暂停 — 两个配置文件不会同时启动。不影响 GUI 的手动批量启动。
 
 `telegramEnabled`、`telegramHasToken`、`telegramChatIds` — Telegram 通知状态
 （`system_config.telegram_enabled`、`telegram_bot_token`、`telegram_chat_ids`）。
@@ -1488,6 +1614,8 @@ Core 正常工作。**
   "default_schedule_max_attempts": 3,
   "default_retry_parallel_limit": 2,
   "browser_start_parallel": 3,
+  "task_start_delay_min": 3,
+  "task_start_delay_max": 10,
   "telegram_enabled": true,
   "telegram_bot_token": "123456789:AA...",
   "telegram_chat_ids": ["123456789", "-1001234567890"],
@@ -1508,6 +1636,8 @@ Core 正常工作。**
 
 **响应 (400)：** `proxy_check_parallel` 超出 1..10 — 值不会保存。
 同理 `browser_start_parallel` 超出 1..10。
+`task_start_delay_min`/`task_start_delay_max` — 整数 0..3600，min ≤ max（部分 PUT 时
+考虑已保存的第二个值）；否则 400。
 同理 `default_run_parallel_limit`/`default_schedule_parallel_limit` 与
 `default_retry_parallel_limit` 超出 1..20 和 `default_schedule_max_attempts` 超出 1..5。
 每个字段均可独立省略。
@@ -1595,6 +1725,62 @@ Telegram 设置更改无需重启 Core 即生效。
   "version": "146.0.7680.177"
 }
 ```
+
+---
+
+### GET /api/settings/backups
+
+数据库备份列表（`backups/app_*.db`，每次 Core 启动时创建，保留 7 天）。
+
+**响应 (200)：**
+```json
+{
+  "backups": [
+    { "name": "app_20261120_120000.db", "bytes": 123456, "mtime": "2026-11-20T12:00:00.000Z" }
+  ]
+}
+```
+
+---
+
+### POST /api/settings/backups/create
+
+创建当前数据库的最新热备份（better-sqlite3 backup API）。
+
+**响应 (200)：** `{ "name": "app_....db", "bytes": 123456, "mtime": "..." }`
+
+---
+
+### POST /api/settings/backups/restore
+
+准备从文件安全恢复数据库。顺序：候选验证（只读 `integrity_check`，必需表 `profiles`、`system_config`、`projects`、`runs`）→ 保护（运行中的配置文件/活跃运行禁止恢复）→ 当前数据库的安全备份 → staged 副本 + 标记 `restore/pending.json`。**替换仅在下次 Core 启动时执行**（打开数据库之前）；出错时自动回滚到安全备份。响应后 GUI 必须重启 Core（IPC `core:restart`）。
+
+**请求体：** `{ "filePath": "C:\\path\\to\\backup.db" }`（绝对路径）
+
+**响应 (200)：** `{ "status": "staged", "restartRequired": true, "safetyBackup": "C:\\...\\backups\\app_....db" }`
+**响应 (400)：** 路径非绝对 / 文件不存在 / 备份无效（原因在 `error`）。
+**响应 (409)：** 存在运行中/启动中的配置文件或活跃运行。
+
+---
+
+### GET /api/settings/backups/restore-status
+
+最近一次恢复的结果（Core 重启后读取）。
+
+**响应 (200)：**
+```json
+{
+  "result": {
+    "status": "restored | failed",
+    "at": "2026-11-20T12:05:00.000Z",
+    "sourcePath": "...",
+    "safetyBackup": "...",
+    "error": null,
+    "rolledBack": false
+  }
+}
+```
+`result: null` — 未发生过恢复。
 
 ---
 
