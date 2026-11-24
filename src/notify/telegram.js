@@ -21,9 +21,17 @@ const BOT_TOKEN_RE = /\d{6,}:[A-Za-z0-9_-]{20,}/g;
 // Лимит длины сообщения TG (~4096): длинные списки режем до него.
 const TG_MESSAGE_LIMIT = 4096;
 // Сколько последних прогонов показывать в /status.
-const RUN_LIST_LIMIT = 5;
-// Сколько клеток матрицы показывать в деталях прогона.
-const RUN_DETAIL_CELLS_LIMIT = 30;
+const RUN_LIST_LIMIT = 15;
+// Матрица деталей прогона: всего 8 колонок (№ + 7 проектов) — Telegram
+// обрезает более широкие таблицы, поэтому проекты листаются страницами.
+const MATRIX_TOTAL_COLUMNS = 8;
+const MATRIX_PROJECTS_PER_PAGE = MATRIX_TOTAL_COLUMNS - 1;
+// Сколько аккаунтов на странице: ширину и высоту сетки задаёт Telegram,
+// поэтому фиксированное значение читается предсказуемо.
+const MATRIX_ACCOUNTS_PER_PAGE = 10;
+// Ширина колонок таблицы в символах (эмодзи считаем как 2).
+const MATRIX_ACCOUNT_WIDTH = 4;
+const MATRIX_PROJECT_WIDTH = 8;
 
 // Справка по командам бота (единый язык сообщений — как остальные тексты модуля).
 const HELP_TEXT = [
@@ -33,7 +41,7 @@ const HELP_TEXT = [
   '/help — эта справка;',
   '/start — краткое приветствие.',
   '',
-  'Кнопки: в /status — запуск расписания, старт/дублирование/повтор/стоп прогона, детали и упавшие клетки; в уведомлении о пропущенном слоте — «Выполнить» / «Отклонить».',
+  'Кнопки: /status — каждая строка прогона открывает его действия (запуск/стоп, дублирование, повтор, детали, упавшие); у расписаний — «Запустить»; в уведомлении о пропущенном слоте — «Выполнить» / «Отклонить».',
 ].join('\n');
 
 // Модуль держит состояние процесса: БД, флаг остановки, контроллер abort
@@ -44,6 +52,10 @@ let abortController = null;
 let stopDeferred = null;
 let backoff = BACKOFF_MIN_MS;
 const notified = new Set();
+// Открытые интерактивные сообщения: меню прогона и матрица деталей.
+// chatId -> { messageId, runId }; правятся по мере листания/действий.
+const runMenus = new Map();
+const matrixPages = new Map();
 
 function deferred() {
   let resolve;
@@ -111,6 +123,95 @@ function formatLocal(iso) {
   return d.toLocaleString();
 }
 
+// Дата/время для строки списка запусков: ДД.ММ ЧЧ:ММ (локальное время).
+// created_at приходит из SQLite (UTC без зоны) или ISO с Z — приводим к UTC,
+// иначе Node на Windows парсит «ГГГГ-ММ-ДД ЧЧ:ММ:СС» как локальное время.
+function parseDbTimestamp(value) {
+  if (value == null || value === '') return null;
+  if (value instanceof Date) {
+    const t = value.getTime();
+    return Number.isFinite(t) ? t : null;
+  }
+  const str = String(value).trim();
+  const naive = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/.exec(str);
+  const normalized = naive ? `${naive[1]}-${naive[2]}-${naive[3]}T${naive[4]}:${naive[5]}:${naive[6]}Z` : str;
+  const t = new Date(normalized).getTime();
+  return Number.isFinite(t) ? t : null;
+}
+
+function formatShortDateTime(value) {
+  const ms = parseDbTimestamp(value);
+  if (ms == null) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// Ширина строки в терминале/Telegram: эмодзи и CJK занимают 2 колонки,
+// остальные символы — 1. Нужно, чтобы таблица не «разъезжалась».
+function displayWidth(str) {
+  let width = 0;
+  for (const ch of String(str)) {
+    const cp = ch.codePointAt(0);
+    width += (cp >= 0x1100 && (
+      cp <= 0x115f
+      || cp === 0x2329 || cp === 0x232a
+      || (cp >= 0x2e80 && cp <= 0xa4cf)
+      || (cp >= 0xac00 && cp <= 0xd7a3)
+      || (cp >= 0xf900 && cp <= 0xfaff)
+      || (cp >= 0xfe30 && cp <= 0xfe6f)
+      || (cp >= 0xff00 && cp <= 0xff60)
+      || (cp >= 0xffe0 && cp <= 0xffe6)
+      || (cp >= 0x1f300 && cp <= 0x1faff)
+      || (cp >= 0x2600 && cp <= 0x27bf)
+      || (cp >= 0x1f000 && cp <= 0x1f2ff)
+    )) ? 2 : 1;
+  }
+  return width;
+}
+
+function padEndWidth(str, width) {
+  const s = String(str == null ? '' : str);
+  const pad = width - displayWidth(s);
+  return pad > 0 ? s + ' '.repeat(pad) : s;
+}
+
+// Обрезка по ширине (в колонках), а не по числу code units.
+function truncateWidth(str, width) {
+  const s = String(str == null ? '' : str);
+  if (displayWidth(s) <= width) return s;
+  let out = '';
+  let w = 0;
+  for (const ch of s) {
+    const cw = displayWidth(ch);
+    if (w + cw > width - 1) break;
+    out += ch;
+    w += cw;
+  }
+  return `${out}…`;
+}
+
+// Иконки статусов прогона и задачи.
+const RUN_STATUS_ICONS = {
+  completed: '✅',
+  partial: '⚠️',
+  cancelled: '⛔',
+  running: '▶️',
+  pending: '⏳',
+  template: '🧩',
+};
+
+const TASK_STATUS_ICONS = {
+  success: '✅',
+  failed: '❌',
+  pending: '⏳',
+  queued: '⏳',
+  running: '🔄',
+  // Пары аккаунт×проект может не быть вовсе — отличать «не запускалось»
+  // от «ожидает» иначе путается.
+  missing: '⚫',
+};
+
 function buildMissedText(scheduledRun, schedule) {
   return [
     '⏰ Пропущен слот расписания',
@@ -137,8 +238,20 @@ function buildSchedulerFailedText(scheduledRun, schedule) {
   ].join('\n');
 }
 
-function buildRunLine(run) {
-  return `• ${run.name || run.id} • ${run.status} • всего ${run.total_tasks ?? 0} / успешно ${run.success_tasks ?? 0} / неуспешно ${run.failed_tasks ?? 0}`;
+// Строка прогона в списке /status: одна строка, «сам запуск» и «детали»
+// разделены `|`. Подписи счётчиков — эмодзи, место не тратится.
+function buildRunLine(run, taskCounts) {
+  const counts = taskCounts || {};
+  const icon = RUN_STATUS_ICONS[run.status] || '▫️';
+  const name = run.name || run.id;
+  const date = formatShortDateTime(run.created_at);
+  const total = run.total_tasks ?? 0;
+  const success = counts.success ?? run.success_tasks ?? 0;
+  const failed = counts.failed ?? run.failed_tasks ?? 0;
+  const queued = counts.queued ?? 0;
+  const pending = counts.pending ?? Math.max(0, total - (run.completed_tasks ?? 0));
+  const head = [icon, date].filter(Boolean).join(' ');
+  return `${head} ${name} | 👥${total} ✅${success} ❌${failed} 🔄${queued} ⏳${pending}`;
 }
 
 function buildScheduleLine(schedule) {
@@ -146,26 +259,187 @@ function buildScheduleLine(schedule) {
   return `• ${schedule.name || schedule.id} • ${schedule.time_of_day} • дни ${days}`;
 }
 
-// Кнопки прогона: pending — Run; любой другой статус — дублирование/повтор;
-// running — ещё и стоп; partial — список упавших. Детали — у всех.
-function buildRunButtons(run) {
+// Кнопка-строка прогона: сама строка списка и есть кнопка, отдельной колонки
+// кнопок нет — так и читается, и нажимается.
+function buildRunMenuButton(run, taskCounts) {
+  return { text: buildRunLine(run, taskCounts), callback_data: `runmenu:${run.id}` };
+}
+
+// Действия прогона двумя рядами: ряд 1 — запуск/стоп, дублирование, повтор;
+// ряд 2 — упавшие (только partial), детали, возврат.
+function buildRunMenuRows(run) {
+  if (!run) return [];
+  const row1 = [];
   if (run.status === 'pending') {
-    return [
-      { text: 'Run', callback_data: `startrun:${run.id}` },
-      { text: 'Детали', callback_data: `rundetail:${run.id}` },
-    ];
+    row1.push({ text: '▶️ Запустить', callback_data: `startrun:${run.id}` });
+  } else if (run.status === 'running') {
+    row1.push({ text: '⏹ Остановить', callback_data: `stoprun:${run.id}` });
   }
-  const row = [];
-  if (run.status === 'running') {
-    row.push({ text: 'Стоп', callback_data: `stoprun:${run.id}` });
-  }
-  row.push({ text: 'Дублировать', callback_data: `dup:${run.id}` });
-  row.push({ text: 'Повторить неуспешные', callback_data: `retry:${run.id}` });
+  row1.push({ text: 'Дублировать', callback_data: `dup:${run.id}` });
+  row1.push({ text: 'Повторить неуспешные', callback_data: `retry:${run.id}` });
+
+  const row2 = [];
   if (run.status === 'partial') {
-    row.push({ text: 'Что упало', callback_data: `runfailed:${run.id}` });
+    row2.push({ text: 'Что упало', callback_data: `runfailed:${run.id}` });
   }
-  row.push({ text: 'Детали', callback_data: `rundetail:${run.id}` });
-  return row;
+  row2.push({ text: 'Детали', callback_data: `rundetail:${run.id}` });
+  row2.push({ text: '← Назад', callback_data: 'menuback' });
+  return [row1, row2];
+}
+
+function buildRunMenuText(run) {
+  return [
+    `⚙️ Прогон: ${run.name || run.id}`,
+    `Статус: ${run.status}`,
+    `Всего ${run.total_tasks ?? 0} / успешно ${run.success_tasks ?? 0} / неуспешно ${run.failed_tasks ?? 0}`,
+  ].join('\n');
+}
+
+// Матрица прогона: строки — аккаунты (по profiles.number), колонки — проекты.
+// Возвращает { run, accounts, projects, cells, counts } или null.
+function buildRunMatrix(runId) {
+  const run = createRunQueries(db).getById(runId);
+  if (!run) return null;
+  const tasks = createRunTaskQueries(db).getByRunId(runId);
+
+  const accounts = [];
+  const accountIndex = new Map();
+  const projects = [];
+  const projectIndex = new Map();
+  const cells = new Map();
+    // Сами задачи — для деталей клетки (ошибка, попытки, время).
+    const taskMap = new Map();
+    const counts = { success: 0, failed: 0, pending: 0, running: 0, queued: 0 };
+
+    for (const task of tasks) {
+    let ai = accountIndex.get(task.profile_id);
+    if (ai === undefined) {
+      ai = accounts.length;
+      accountIndex.set(task.profile_id, ai);
+      accounts.push({
+        id: task.profile_id,
+        number: Number.isFinite(Number(task.profile_number)) ? Number(task.profile_number) : null,
+        name: task.profile_name || task.profile_id,
+      });
+    }
+    let pi = projectIndex.get(task.project_name);
+    if (pi === undefined) {
+      pi = projects.length;
+      projectIndex.set(task.project_name, pi);
+      projects.push(task.project_name);
+    }
+    cells.set(`${ai}|${pi}`, task.status);
+    taskMap.set(`${ai}|${pi}`, task);
+    if (Object.prototype.hasOwnProperty.call(counts, task.status)) counts[task.status] += 1;
+  }
+
+  accounts.sort((a, b) => {
+    if (a.number == null && b.number == null) return String(a.name).localeCompare(String(b.name));
+    if (a.number == null) return 1;
+    if (b.number == null) return -1;
+    return a.number - b.number;
+  });
+
+  return { run, accounts, projects, cells, tasks: taskMap, counts };
+}
+
+// Страница матрицы. Таблицы символами больше нет: каждая клетка — кнопка,
+// поэтому сетка не разъезжается (ширину задаёт сам Telegram), а нажатие на
+// клетку показывает аккаунт, проект и статус.
+function renderMatrixPage(data, projOffset, acctOffset) {
+  const { run, accounts, projects, cells } = data;
+  const totalProjects = projects.length;
+  // Кламп к последней полной странице, а не к «последней строке».
+  const projStart = Math.min(Math.max(0, projOffset), Math.max(0, totalProjects - MATRIX_PROJECTS_PER_PAGE));
+  const projEnd = Math.min(totalProjects, projStart + MATRIX_PROJECTS_PER_PAGE);
+  const shownProjects = projects.slice(projStart, projEnd);
+
+  const cellIcon = (ai, pi) => TASK_STATUS_ICONS[cells.get(`${ai}|${pi}`)] || TASK_STATUS_ICONS.missing;
+  const accountLabel = (acc) => (acc.number == null ? '—' : String(acc.number).padStart(2, '0'));
+
+  const headerLines = [
+      `${RUN_STATUS_ICONS[run.status] || ''} Запуск ${run.name || run.id}`.trim(),
+      `Аккаунтов: ${accounts.length} · ✅ ${data.counts.success} · ⏳ ${data.counts.pending + data.counts.queued} · ❌ ${data.counts.failed} · 🔄 ${data.counts.running}`,
+      '✅ Успешно · ⏳ Ожидает · ❌ Ошибка · 🔄 Выполняется · ⚫ Не выбрано',
+    ];
+  // Имена проектов видны под номерами колонок: без них кнопки нечитаемы.
+  const legend = `Проекты: ${shownProjects.map((p, i) => `${projStart + i + 1}. ${truncateWidth(p, MATRIX_PROJECT_WIDTH)}`).join(' · ')}`;
+
+  const accStart = Math.min(Math.max(0, acctOffset), Math.max(0, accounts.length - MATRIX_ACCOUNTS_PER_PAGE));
+  const accEnd = Math.min(accounts.length, accStart + MATRIX_ACCOUNTS_PER_PAGE);
+
+  const rows = [];
+  for (let ai = accStart; ai < accEnd; ai += 1) {
+    const row = [{ text: accountLabel(accounts[ai]), callback_data: `mxacc:${run.id}:${ai}` }];
+    for (let pi = projStart; pi < projEnd; pi += 1) {
+      row.push({ text: cellIcon(ai, pi), callback_data: `mxcell:${run.id}:${pi}:${ai}` });
+    }
+    rows.push(row);
+  }
+
+  const range = `Проекты ${projStart + 1}-${projEnd}/${totalProjects} · Акк. ${accStart + 1}-${accEnd}/${accounts.length}`;
+  const hint = 'Нажмите на ячейку, чтобы увидеть аккаунт, проект и статус. Для остальных аккаунтов и проектов используйте переключатели страниц.';
+  let text = [...headerLines, '', legend, '', hint, '', range].join('\n');
+  if (text.length > TG_MESSAGE_LIMIT) {
+    text = truncate(text, TG_MESSAGE_LIMIT);
+  }
+
+  // Следующая страница — тоже полная: не прыгаем на «хвост» из 1-2 колонок.
+  const nextProjStart = Math.min(projEnd, Math.max(0, totalProjects - MATRIX_PROJECTS_PER_PAGE));
+  const nextAccStart = Math.min(accEnd, Math.max(0, accounts.length - MATRIX_ACCOUNTS_PER_PAGE));
+
+  const navKeyboard = [
+    [
+      { text: '⬆ Аккаунты', callback_data: `mx:${run.id}:${projStart}:${Math.max(0, accStart - MATRIX_ACCOUNTS_PER_PAGE)}` },
+      { text: 'Аккаунты ⬇', callback_data: `mx:${run.id}:${projStart}:${nextAccStart}` },
+      { text: `Акк. ${accStart + 1}-${accEnd}/${accounts.length}`, callback_data: 'noop' },
+    ],
+    [
+      { text: '◀ Проекты', callback_data: `mx:${run.id}:${Math.max(0, projStart - MATRIX_PROJECTS_PER_PAGE)}:${accStart}` },
+      { text: 'Проекты ▶', callback_data: `mx:${run.id}:${nextProjStart}:${accStart}` },
+      { text: `Проекты ${projStart + 1}-${projEnd}/${totalProjects}`, callback_data: 'noop' },
+    ],
+    [
+      { text: '↻ Повторить ошибки', callback_data: `retry:${run.id}` },
+      { text: '↻ Перезапустить всё', callback_data: `dup:${run.id}` },
+    ],
+    [{ text: '← Назад', callback_data: 'menuback' }],
+  ].filter((row) => row.length > 0);
+
+  return {
+    text,
+    keyboard: [...rows, ...navKeyboard],
+    projStart,
+    projEnd,
+    accStart,
+    accEnd,
+    totalProjects,
+    totalAccounts: accounts.length,
+    perPage: MATRIX_ACCOUNTS_PER_PAGE,
+  };
+}
+
+// Детали клетки: аккаунт, проект, статус (+ошибка/время, если есть).
+function buildCellMessage(runId, projIndex, acctIndex) {
+  const data = buildRunMatrix(runId);
+  if (!data) return '⚠️ Прогон не найден';
+  const account = data.accounts[acctIndex];
+  const project = data.projects[projIndex];
+  if (!account || !project) return '⚠️ Пара не найдена — откройте детали заново';
+  const task = data.tasks.get(`${acctIndex}|${projIndex}`);
+  const status = task ? task.status : 'missing';
+  const lines = [
+    `🔎 Аккаунт: ${account.number == null ? '—' : account.number} (${account.name})`,
+    `Проект: ${project}`,
+    `Статус: ${TASK_STATUS_ICONS[status] || ''} ${status === 'missing' ? 'не выбрано' : status}`,
+  ];
+  if (task) {
+    if (task.error_message) lines.push(`Ошибка: ${truncate(task.error_message, ERROR_MESSAGE_LIMIT)}`);
+    if (task.attempts != null) lines.push(`Попытки: ${task.attempts}`);
+    if (task.started_at) lines.push(`Начало: ${formatLocal(task.started_at)}`);
+    if (task.completed_at) lines.push(`Конец: ${formatLocal(task.completed_at)}`);
+  }
+  return lines.join('\n');
 }
 
 // Сообщение /status: статистика, последние прогоны и активные расписания
@@ -179,32 +453,29 @@ function buildStatusMessage() {
   // template-прогоны служебные — в список не попадают.
   const runs = runItems.slice(0, RUN_LIST_LIMIT).filter((r) => r.status !== 'template');
 
-  const buildText = (runList) => [
+  let countsByRun = {};
+  try {
+    countsByRun = createRunTaskQueries(db).countStatusesByRunIds(runs.map((r) => r.id));
+  } catch (_e) { /* БД без таблиц run_tasks — счётчики берём из runs */ }
+
+  // Строки прогонов не дублируем в тексте: они же являются кнопками ниже.
+  let text = [
     '📊 Статус MultiManager',
     `Прогонов: ${runsTotal} (выполняется: ${running})`,
     `Расписаний: ${schedules.length} (активных: ${activeSchedules.length})`,
     `Пропущенных слотов: ${missed}`,
     '',
-    '🏃 Последние прогоны',
-    ...runList.map(buildRunLine),
+    `🏃 Прогоны: ${runs.length}. Нажмите на строку, чтобы открыть действия:`,
     '',
     '⏰ Активные расписания',
     ...activeSchedules.map(buildScheduleLine),
   ].join('\n');
-
-  // Лимит TG ~4096: режем список прогонов, статистика первой.
-  let visibleRuns = runs;
-  let text = buildText(visibleRuns);
-  while (text.length > TG_MESSAGE_LIMIT && visibleRuns.length > 0) {
-    visibleRuns = visibleRuns.slice(0, -1);
-    text = buildText(visibleRuns);
-  }
   if (text.length > TG_MESSAGE_LIMIT) {
     text = truncate(text, TG_MESSAGE_LIMIT);
   }
 
   const keyboard = [
-    ...visibleRuns.map(buildRunButtons),
+    ...runs.map((r) => [buildRunMenuButton(r, countsByRun[r.id])]),
     ...activeSchedules.map((s) => [{ text: 'Запустить', callback_data: `trig:${s.id}` }]),
   ];
   return { text, keyboard };
@@ -231,24 +502,12 @@ function buildProfilesText() {
   return truncate(lines.join('\n'), TG_MESSAGE_LIMIT);
 }
 
-// Детали прогона: клетки матрицы (проект × профиль со статусами), длинные
-// списки резать до RUN_DETAIL_CELLS_LIMIT + счётчик остатка.
-function buildRunDetailText(runId) {
-  const run = createRunQueries(db).getById(runId);
-  if (!run) return '⚠️ Прогон не найден';
-  const tasks = createRunTaskQueries(db).getByRunId(runId);
-  const shown = tasks.slice(0, RUN_DETAIL_CELLS_LIMIT);
-  const lines = [
-    `🔎 Прогон: ${run.name || run.id}`,
-    `Статус: ${run.status}`,
-    `Клеток: ${tasks.length}`,
-    '',
-    ...shown.map((t) => `• ${t.project_name} × ${t.profile_name || t.profile_id} — ${t.status}`),
-  ];
-  if (tasks.length > shown.length) {
-    lines.push(`…и ещё ${tasks.length - shown.length}`);
-  }
-  return truncate(lines.join('\n'), TG_MESSAGE_LIMIT);
+// Детали прогона: матрица аккаунты × проекты (первая страница).
+function buildRunDetailMessage(runId) {
+  const data = buildRunMatrix(runId);
+  if (!data) return { text: '⚠️ Прогон не найден', keyboard: [] };
+  const page = renderMatrixPage(data, 0, 0);
+  return { text: page.text, keyboard: page.keyboard };
 }
 
 // Список упавших клеток partial-прогона с текстами ошибок (обрезка как в пушах).
@@ -290,16 +549,16 @@ async function editStatusMessage(cfg, chatId, messageId, originalText) {
 // сервере нет: колбэки подтверждения выполняют действие как обычные нажатия.
 // Клавиатура пересобирается из текущего состояния БД; если кнопки в ней уже
 // нет (стало неактуально), возвращает null.
-function buildConfirmKeyboard(callbackData) {
-  const status = buildStatusMessage();
+function buildConfirmKeyboard(callbackData, baseKeyboard) {
+  const keyboard = baseKeyboard || buildStatusMessage().keyboard;
   const confirmRow = [
     { text: '✅ Подтвердить', callback_data: `c${callbackData}` },
     { text: '❌ Отмена', callback_data: 'cancelconfirm' },
   ];
-  const keyboard = status.keyboard.map((row) => (
+  const next = keyboard.map((row) => (
     row.some((b) => b.callback_data === callbackData) ? confirmRow : row
   ));
-  return keyboard.some((row) => row === confirmRow) ? keyboard : null;
+  return next.some((row) => row === confirmRow) ? next : null;
 }
 
 async function callApi(token, method, payload) {
@@ -423,35 +682,61 @@ async function handleMessage(message, cfg) {
 }
 
 async function handleCallbackQuery(cq, cfg) {
-  const chatId = String(cq.message?.chat?.id ?? '');
-  if (!isAllowedChat(chatId, cfg)) {
-    logger.warn('telegram: callback из чата вне allowlist проигнорирован');
-    return;
-  }
-  const data = String(cq.data || '');
+const chatId = String(cq.message?.chat?.id ?? '');
+if (!isAllowedChat(chatId, cfg)) {
+  logger.warn('telegram: callback из чата вне allowlist проигнорирован');
+  return;
+}
+const data = String(cq.data || '');
   const missedMatch = /^(exec|dismiss):([^:\s]+):([^:\s]+)$/.exec(data);
-  const actionMatch = /^(trig|startrun|dup|retry|stoprun|rundetail|runfailed):([^:\s]+)$/.exec(data);
+  const actionMatch = /^(trig|startrun|dup|retry|stoprun|rundetail|runfailed|runmenu):([^:\s]+)$/.exec(data);
   const confirmMatch = /^(ctrig|cstartrun):([^:\s]+)$/.exec(data);
-  if (!missedMatch && !actionMatch && !confirmMatch && data !== 'cancelconfirm') return;
+  const matrixMatch = /^mx:([^:\s]+):(\d+):(\d+)$/.exec(data);
+  const cellMatch = /^mxcell:([^:\s]+):(\d+):(\d+)$/.exec(data);
+  const accMatch = /^mxacc:([^:\s]+):(\d+)$/.exec(data);
+  if (!missedMatch && !actionMatch && !confirmMatch && !matrixMatch && !cellMatch && !accMatch && data !== 'cancelconfirm' && data !== 'menuback' && data !== 'noop') return;
   const action = missedMatch ? missedMatch[1]
     : actionMatch ? actionMatch[1]
     : confirmMatch ? confirmMatch[1]
-    : 'cancelconfirm';
+    : matrixMatch ? 'mx'
+    : cellMatch ? 'mxcell'
+    : accMatch ? 'mxacc'
+    : data;
   const targetId = missedMatch ? missedMatch[2]
     : actionMatch ? actionMatch[2]
     : confirmMatch ? confirmMatch[2]
+    : matrixMatch || cellMatch ? (matrixMatch || cellMatch)[1]
+    : accMatch ? accMatch[1]
     : null;
+  const matrixProjOffset = matrixMatch ? Number(matrixMatch[2]) : null;
+  const matrixAcctOffset = matrixMatch ? Number(matrixMatch[3]) : null;
+  const cellProjIndex = cellMatch ? Number(cellMatch[2]) : null;
+  const cellAcctIndex = cellMatch ? Number(cellMatch[3]) : (accMatch ? Number(accMatch[2]) : null);
   const scheduledRunId = missedMatch ? missedMatch[3] : null;
 
   // editOriginal — правка исходного сообщения /status после действия;
-  // followUpText — ответ новым сообщением (детали / упавшие клетки);
+  // followUpText — ответ новым сообщением (меню / детали / упавшие клетки);
   // editKeyboard — правка только клавиатуры (подтверждение / его отмена).
   let resultText = '';
   let editOriginal = false;
   let followUpText = null;
   let editKeyboard = null;
+  let followUpExtra = null;
+  let editMatrixMessage = null;
+  let refreshMenu = null;
+  let refreshMatrix = null;
+  let openMatrixRunId = null;
   const messageId = cq.message?.message_id;
   const original = cq.message?.text || '';
+  // Сообщение меню прогона (открыто кнопкой ⚙️ в списке) — действия правят его,
+  // а не /status. Так длинные подписи не обрезаются и список не мигает.
+  const menuSlot = runMenus.get(chatId);
+  const fromMenu = !!(menuSlot && menuSlot.messageId === messageId);
+  const fromMatrix = !!(matrixPages.get(chatId)?.messageId === messageId);
+  const menuKeyboard = (() => {
+    const run = createRunQueries(db).getById(menuSlot?.runId);
+    return run ? buildRunMenuRows(run) : [];
+  })();
 
   try {
     if (action === 'exec') {
@@ -460,10 +745,70 @@ async function handleCallbackQuery(cq, cfg) {
     } else if (action === 'dismiss') {
       const result = schedulesApi.dismissMissedRun(db, targetId, scheduledRunId);
       resultText = result.ok ? '🚫 Слот отклонён' : `⚠️ Не отклонено: ${truncate(result.error, 150)}`;
+    } else if (action === 'runmenu') {
+      const run = createRunQueries(db).getById(targetId);
+      if (!run) {
+        resultText = '⚠️ Прогон не найден';
+      } else {
+        resultText = '⚙️ Действия по прогону';
+        followUpText = buildRunMenuText(run);
+        followUpExtra = { reply_markup: { inline_keyboard: buildRunMenuRows(run) } };
+      }
+    } else if (action === 'menuback') {
+      resultText = '↩️ К списку запусков';
+      if (menuSlot) runMenus.delete(chatId);
+      editOriginal = true;
+    } else if (action === 'mx') {
+          // Листаем матрицу: правим то же сообщение, новое не плодим.
+          const slot = matrixPages.get(chatId);
+          if (!slot || slot.runId !== targetId) {
+            resultText = '⚠️ Устарело — откройте детали заново';
+          } else {
+            const data2 = buildRunMatrix(targetId);
+            if (!data2) {
+              resultText = '⚠️ Прогон не найден';
+            } else {
+              const page = renderMatrixPage(data2, matrixProjOffset, matrixAcctOffset);
+              const prevProj = slot.projOffset ?? 0;
+              const prevAcc = slot.acctOffset ?? 0;
+              // Кнопка нажата на краю списка: страница не сдвинулась — правку не
+                        // делаем (TG отклонил бы «message is not modified»), отвечаем текстом.
+                        if (page.projStart === prevProj && page.accStart === prevAcc) {
+                          let direction;
+                          if (matrixAcctOffset !== prevAcc) direction = matrixAcctOffset < prevAcc ? 'up' : 'down';
+                          else if (matrixProjOffset !== prevProj) direction = matrixProjOffset < prevProj ? 'left' : 'right';
+                          else direction = (prevAcc === 0 && prevProj === 0) ? 'up' : 'right';
+                          resultText = direction === 'up' || direction === 'left' ? 'Уже в начале' : 'Уже в конце';
+                        } else {
+                matrixPages.set(chatId, { messageId: slot.messageId, runId: targetId, projOffset: page.projStart, acctOffset: page.accStart });
+                resultText = '🔎 Детали прогона';
+                editMatrixMessage = { messageId: slot.messageId, text: page.text, keyboard: page.keyboard };
+              }
+            }
+          }
+        } else if (action === 'noop') {
+      // Диапазон страницы — некликабельная подпись, отвечаем пустым уведомлением.
+      resultText = '';
+    } else if (action === 'mxcell' || action === 'mxacc') {
+      // Тап по клетке/номеру аккаунта: показываем аккаунт, проект и статус.
+      const data2 = buildRunMatrix(targetId);
+      if (!data2) {
+        resultText = '⚠️ Прогон не найден';
+      } else {
+        let text2;
+        if (action === 'mxacc') {
+          const acc = data2.accounts[cellAcctIndex];
+          text2 = acc ? `👤 Аккаунт: ${acc.number == null ? '—' : acc.number} (${acc.name})` : '⚠️ Аккаунт не найден';
+        } else {
+          text2 = buildCellMessage(targetId, cellProjIndex, cellAcctIndex);
+        }
+        resultText = '🔎 Детали клетки';
+        followUpText = text2;
+      }
     } else if (action === 'trig' || action === 'startrun') {
       // Первый тап не выполняет действие: показываем двухшаговое
       // подтверждение. Выполнение — по ctrig:/cstartrun:.
-      const keyboard = buildConfirmKeyboard(`${action}:${targetId}`);
+      const keyboard = buildConfirmKeyboard(`${action}:${targetId}`, fromMenu ? menuKeyboard : null);
       if (!keyboard) {
         resultText = '⚠️ Устарело — отправьте /status заново';
       } else {
@@ -479,21 +824,29 @@ async function handleCallbackQuery(cq, cfg) {
       } else {
         resultText = `⚠️ Не запущено: ${truncate(result.error, 150)}`;
       }
-      editOriginal = true;
+      if (fromMatrix) refreshMatrix = menuSlot?.runId || targetId;
+      else if (fromMenu) refreshMenu = menuSlot.runId;
+      else editOriginal = true;
     } else if (action === 'cstartrun') {
       const { launchRun } = require('../executor/launcher');
       await launchRun(targetId, { db });
       resultText = '▶️ Прогон запущен';
-      editOriginal = true;
+      if (fromMatrix) refreshMatrix = targetId;
+      else if (fromMenu) refreshMenu = targetId;
+      else editOriginal = true;
     } else if (action === 'cancelconfirm') {
       resultText = '🚫 Отменено';
-      // Пересборка исходного /status той же функцией, что пост-экшен
-      // обновление (ТЗ-9); при неизменившемся тексте правим только клавиатуру.
-      const status = buildStatusMessage();
-      if (status.text === original) {
-        editKeyboard = status.keyboard;
+      // Пересборка исходного сообщения той же функцией, что пост-экшен
+      // обновление; при неизменившемся тексте правим только клавиатуру.
+      if (fromMenu) {
+        editKeyboard = buildRunMenuRows(createRunQueries(db).getById(menuSlot.runId) || null).filter(Boolean);
       } else {
-        editOriginal = true;
+        const status = buildStatusMessage();
+        if (status.text === original) {
+          editKeyboard = status.keyboard;
+        } else {
+          editOriginal = true;
+        }
       }
     } else if (action === 'dup' || action === 'retry') {
       const mode = action === 'dup' ? 'duplicate' : 'retry';
@@ -507,7 +860,9 @@ async function handleCallbackQuery(cq, cfg) {
       } else {
         resultText = '⚠️ Не удалось создать прогон';
       }
-      editOriginal = true;
+      if (fromMatrix) refreshMatrix = targetId;
+      else if (fromMenu) refreshMenu = targetId;
+      else editOriginal = true;
     } else if (action === 'stoprun') {
       const result = require('../api/runs').cancelRun(targetId, { db });
       if (result.ok) {
@@ -517,10 +872,15 @@ async function handleCallbackQuery(cq, cfg) {
       } else {
         resultText = '⚠️ Не удалось остановить прогон';
       }
-      editOriginal = true;
+      if (fromMatrix) refreshMatrix = targetId;
+      else if (fromMenu) refreshMenu = targetId;
+      else editOriginal = true;
     } else if (action === 'rundetail') {
       resultText = '⬇️ Детали прогона';
-      followUpText = buildRunDetailText(targetId);
+      const detail = buildRunDetailMessage(targetId);
+      followUpText = detail.text;
+      followUpExtra = { reply_markup: { inline_keyboard: detail.keyboard } };
+      openMatrixRunId = targetId;
     } else if (action === 'runfailed') {
       resultText = '⬇️ Ошибки прогона';
       followUpText = buildRunFailedText(targetId);
@@ -539,11 +899,28 @@ async function handleCallbackQuery(cq, cfg) {
   }
 
   if (followUpText) {
-    await sendMessage(cfg, chatId, followUpText);
+    const sent = await sendMessage(cfg, chatId, followUpText, followUpExtra);
+    if (openMatrixRunId && sent?.message_id) {
+      matrixPages.set(chatId, { messageId: sent.message_id, runId: openMatrixRunId });
+    }
+    if (action === 'runmenu' && sent?.message_id && targetId) {
+      runMenus.set(chatId, { messageId: sent.message_id, runId: targetId });
+    }
   }
 
   if (!messageId) return;
-  if (editKeyboard) {
+  if (editMatrixMessage) {
+    try {
+      await callApi(cfg.token, 'editMessageText', {
+        chat_id: chatId,
+        message_id: editMatrixMessage.messageId,
+        text: redactSecrets(editMatrixMessage.text),
+        reply_markup: { inline_keyboard: editMatrixMessage.keyboard },
+      });
+    } catch (err) {
+      logger.warn({ err: err.message }, 'telegram: editMessageText (матрица) не удался');
+    }
+  } else if (editKeyboard) {
     // Правка только клавиатуры: текст сообщения не менялся (двухшаговое
     // подтверждение и его отмена).
     try {
@@ -555,6 +932,27 @@ async function handleCallbackQuery(cq, cfg) {
     } catch (err) {
       logger.warn({ err: err.message }, 'telegram: editMessageReplyMarkup не удался');
     }
+  } else if (refreshMatrix) {
+    // Действие (повтор/перезапуск) нажато из матрицы — перерисовываем её же.
+    const slot = matrixPages.get(chatId);
+    if (slot && slot.runId === refreshMatrix) {
+      const data2 = buildRunMatrix(refreshMatrix);
+      if (data2) {
+        const page = renderMatrixPage(data2, slot.projOffset || 0, slot.acctOffset || 0);
+        try {
+          await callApi(cfg.token, 'editMessageText', {
+            chat_id: chatId,
+            message_id: slot.messageId,
+            text: redactSecrets(page.text),
+            reply_markup: { inline_keyboard: page.keyboard },
+          });
+        } catch (err) {
+          logger.warn({ err: err.message }, 'telegram: editMessageText (матрица) не удался');
+        }
+      }
+    }
+  } else if (refreshMenu) {
+    await editRunMenu(cfg, chatId, messageId, refreshMenu);
   } else if (missedMatch) {
     // Прежнее поведение missed-кнопок: итог добавляется к сообщению,
     // кнопки убираются.
@@ -571,6 +969,25 @@ async function handleCallbackQuery(cq, cfg) {
   } else if (editOriginal) {
     await editStatusMessage(cfg, chatId, messageId, original);
   }
+}
+
+// Правка сообщения меню прогона: пересобирает текст и ряды кнопок из текущего
+// состояния БД. Идентичный текст не правим — TG отклоняет «message is not modified».
+async function editRunMenu(cfg, chatId, messageId, runId) {
+const run = createRunQueries(db).getById(runId);
+if (!run) return;
+const text = buildRunMenuText(run);
+const keyboard = buildRunMenuRows(run);
+try {
+  await callApi(cfg.token, 'editMessageText', {
+    chat_id: chatId,
+    message_id: messageId,
+    text: redactSecrets(text),
+    reply_markup: { inline_keyboard: keyboard },
+  });
+} catch (err) {
+  logger.warn({ err: err.message }, 'telegram: editMessageText (меню) не удался');
+}
 }
 
 async function handleUpdate(update, cfg) {
@@ -671,8 +1088,10 @@ function stop() {
     stopDeferred = null;
   }
   notified.clear();
-  db = null;
-}
+    runMenus.clear();
+    matrixPages.clear();
+    db = null;
+  }
 
 // Перечитывает конфиг и перезапускает модуль (смена/удаление токена, включение
 // или выключение в Settings без перезапуска Core). Идемпотентен: повторный
@@ -696,4 +1115,9 @@ module.exports = {
   buildMissedText,
   buildRunFinishedText,
   buildSchedulerFailedText,
-};
+  // Чистая геометрия матрицы — тестируется без Telegram.
+    displayWidth,
+    padEndWidth,
+    truncateWidth,
+    renderMatrixPage,
+  };

@@ -727,7 +727,7 @@ function createRunTaskQueries(db) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const getByRunIdStmt = db.prepare(`
-    SELECT run_tasks.*, profiles.name AS profile_name
+    SELECT run_tasks.*, profiles.name AS profile_name, profiles.number AS profile_number
     FROM run_tasks
     LEFT JOIN profiles ON run_tasks.profile_id = profiles.id
     WHERE run_tasks.run_id = ?
@@ -768,6 +768,23 @@ function createRunTaskQueries(db) {
 
     getByRunId(runId) {
       return getByRunIdStmt.all(runId);
+    },
+
+    // Агрегат статусов задач по списку прогонов: { [runId]: { success: n, failed: n, ... } }.
+    // Один запрос на много прогонов — строки /status в Telegram.
+    countStatusesByRunIds(runIds) {
+      if (!Array.isArray(runIds) || runIds.length === 0) return {};
+      const placeholders = runIds.map(() => '?').join(',');
+      const stmt = db.prepare(`
+        SELECT run_id, status, COUNT(*) AS count FROM run_tasks
+        WHERE run_id IN (${placeholders}) GROUP BY run_id, status
+      `);
+      const out = {};
+      for (const row of stmt.all(...runIds)) {
+        out[row.run_id] = out[row.run_id] || {};
+        out[row.run_id][row.status] = row.count;
+      }
+      return out;
     },
 
     getRetryPairs(runId) {

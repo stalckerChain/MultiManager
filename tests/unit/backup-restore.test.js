@@ -89,6 +89,19 @@ describe('listBackups', () => {
     expect(list[0].bytes).toBe(1);
   });
 
+  it('одинаковый mtime: порядок всё равно новые→старые (тай-брейк по имени)', () => {
+    const dir = path.join(tmpDir, 'backups');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'app_20260101_000000.db'), 'a');
+    fs.writeFileSync(path.join(dir, 'app_20260201_000000.db'), 'b');
+    // файлы записаны в один тик mtime — сортировки по mtime недостаточно
+    const same = new Date('2026-01-01T00:00:00Z');
+    for (const f of ['app_20260101_000000.db', 'app_20260201_000000.db']) {
+      fs.utimesSync(path.join(dir, f), same, same);
+    }
+    expect(listBackups(dir).map((b) => b.name)).toEqual(['app_20260201_000000.db', 'app_20260101_000000.db']);
+  });
+
   it('несуществующий каталог — пустой список', () => {
     expect(listBackups(path.join(tmpDir, 'nope'))).toEqual([]);
   });

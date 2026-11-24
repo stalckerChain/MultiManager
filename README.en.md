@@ -160,7 +160,11 @@ MM can deliver automation events to Telegram: missed schedule slots (with Execut
 Dismiss buttons right in the chat), finished runs, task failures and scheduler errors.
 Setup lives in Settings → Automation: a toggle, a bot token from @BotFather, and the
 list of allowed chat ids. Without a token the module is disabled and makes no network
-calls. Full guide — [docs/TELEGRAM.md](docs/TELEGRAM.md).
+calls. `/status` lists up to 15 recent runs in one line each
+(`✅ 23.11 18:03 Run … | 👥29 ✅28 ❌1 🔄0 ⏳0`). Each list row is itself a button that
+opens the run's actions in two rows (start/stop, duplicate, retry, details, failures), and "Details"
+sends an accounts × projects table of task statuses with paging.
+Full guide — [docs/TELEGRAM.md](docs/TELEGRAM.md).
 
 ---
 

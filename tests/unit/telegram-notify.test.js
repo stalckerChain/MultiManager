@@ -48,7 +48,7 @@ function makeFetchMock() {
         }
       });
     }
-    sentMessages.push({ method, payload: body });
+    sentMessages.push({ method, payload: body, message_id: 100 + sentMessages.length + 1 });
     return Promise.resolve({
       ok: true,
       json: async () => ({ ok: true, result: { message_id: 100 + sentMessages.length, chat: { id: body.chat_id } } }),
@@ -505,30 +505,44 @@ describe('/status: последние прогоны и активные рас�
     return r.schedule.id;
   }
 
-  it('показывает 5 последних прогонов со статусом и счётчиками, template скрыт', async () => {
+  it('список прогонов — это кнопки: строка прогона целиком, без отдельной колонки (ТЗ-13)', async () => {
     const ids = seedRunsForStatus();
     queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage');
     expect(msg.payload.text).toContain('Статус');
+    // в тексте строк списка нет — они живут в кнопках
     for (const key of ['A', 'B', 'C', 'D', 'E']) {
-      expect(msg.payload.text).toContain(`Run-${key}`);
+      expect(msg.payload.text).not.toContain(`Run-${key}`);
     }
-    expect(msg.payload.text).toContain('Run-C • partial • всего 4 / успешно 2 / неуспешно 2');
-    expect(msg.payload.text).toContain('Run-D • pending • всего 3 / успешно 0 / неуспешно 0');
-    // template и прогон вне пятёрки последних не показываются
-    expect(msg.payload.text).not.toContain('Template-X');
-    expect(msg.payload.text).not.toContain('Run-old');
-    expect(msg.payload.text.match(/• (pending|running|completed|partial|cancelled) •/g)).toHaveLength(5);
+    // кнопка = строка прогона
+    const rows = msg.payload.reply_markup.inline_keyboard;
+    const byId = new Map(rows.map((r) => [r[0].callback_data, r[0].text]));
+    expect(byId.get(`runmenu:${ids.C}`)).toMatch(/^⚠️ \d{2}\.\d{2} \d{2}:\d{2} Run-C \| 👥4 ✅2 ❌2 🔄0 ⏳4$/);
+    expect(byId.get(`runmenu:${ids.D}`)).toMatch(/^⏳ \d{2}\.\d{2} \d{2}:\d{2} Run-D \| 👥3 ✅0 ❌0 🔄0 ⏳3$/);
+    expect(byId.size).toBe(6);
+    // template и прогон вне лимита не показываются
+    expect([...byId.values()].some((t) => t.includes('Template-X'))).toBe(false);
+    expect([...byId.values()].some((t) => t.includes('Run-old'))).toBe(true);
+  });
 
-    // кнопки прогонов: pending — Run, partial — «Что упало», running — «Стоп»
-    const buttons = msg.payload.reply_markup.inline_keyboard.flat();
-    expect(buttons.some((b) => b.text === 'Run' && b.callback_data === `startrun:${ids.D}`)).toBe(true);
-    expect(buttons.some((b) => b.text === 'Стоп' && b.callback_data === `stoprun:${ids.A}`)).toBe(true);
-    expect(buttons.some((b) => b.text === 'Что упало' && b.callback_data === `runfailed:${ids.C}`)).toBe(true);
-    expect(buttons.some((b) => b.text === 'Дублировать' && b.callback_data === `dup:${ids.E}`)).toBe(true);
-    expect(buttons.some((b) => b.text === 'Повторить неуспешные' && b.callback_data === `retry:${ids.E}`)).toBe(true);
+  it('/status: лимит 15 прогонов (лишние режутся, статистика первой)', async () => {
+    ensureProfileAndProject(database);
+    const runQ = createRunQueries(database);
+    for (let i = 0; i < 20; i += 1) {
+      const run = runQ.create({ name: `Bulk-${i}`, status: 'completed' });
+      database.prepare('UPDATE runs SET created_at = ? WHERE id = ?')
+        .run(`2026-02-${String(i + 1).padStart(2, '0')} 10:00:00`, run.id);
+    }
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
+
+    const msg = sentMessages.find((m) => m.method === 'sendMessage');
+    const labels = msg.payload.reply_markup.inline_keyboard.map((r) => r[0].text);
+    expect(labels).toHaveLength(15);
+    expect(labels.some((t) => t.includes('Bulk-19'))).toBe(true);
+    expect(labels.some((t) => t.includes('Bulk-0 '))).toBe(false);
   });
 
   it('активные расписания показаны с кнопкой «Запустить», выключенные — нет', async () => {
@@ -617,15 +631,28 @@ describe('callback_query → управление прогонами и расп
     launcher.launchRun = originalLaunchRun;
   });
 
-  function pressCallback(cqData, messageText = '📊 Статус MultiManager') {
+  function pressCallback(cqData, messageText = '📊 Статус MultiManager', messageId = 90) {
     queueUpdates([{
       update_id: 1,
       callback_query: {
         id: 'cb1',
         data: cqData,
-        message: { chat: { id: ALLOWED_CHAT }, message_id: 90, text: messageText },
+        message: { chat: { id: ALLOWED_CHAT }, message_id: messageId, text: messageText },
       },
     }]);
+  }
+
+  // Открыть меню прогона (ТЗ-13): кнопка ⚙️ в списке /status.
+  // Возвращает { messageId, text, rows } присланного сообщения.
+  async function openRunMenu(runId) {
+    pressCallback(`runmenu:${runId}`, '📊 Статус MultiManager');
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('⚙️ Прогон:')));
+    const sent = [...sentMessages].reverse().find((m) => m.method === 'sendMessage');
+    return {
+      messageId: sent.message_id,
+      text: sent.payload.text,
+      rows: sent.payload.reply_markup.inline_keyboard,
+    };
   }
 
   it('ctrig: подтверждение создаёт run из шаблона расписания и запускает его', async () => {
@@ -687,9 +714,30 @@ describe('callback_query → управление прогонами и расп
     expect(answer.payload.text).toContain('Прогон запущен');
   });
 
-  it('startrun: первый тап просит подтверждение, прогон не запускается', async () => {
+  it('runmenu: тап по ⚙️ присылает действия двумя рядами (ТЗ-13)', async () => {
+    const { run } = seedRun(database, { runStatus: 'partial', taskStatus: 'failed' });
+    const menu = await openRunMenu(run.id);
+
+    expect(menu.text).toContain('Прогон: Run 2026-01-01');
+    // ровно два ряда
+    expect(menu.rows).toHaveLength(2);
+    const row1 = menu.rows[0].map((b) => b.text);
+    const row2 = menu.rows[1].map((b) => b.text);
+    expect(row1).toContain('Дублировать');
+    expect(row1).toContain('Повторить неуспешные');
+    expect(row2).toContain('Что упало');
+    expect(row2).toContain('Детали');
+    expect(row2).toContain('← Назад');
+    // длинные подписи необрезанные
+    expect(row1.every((t) => !t.includes('…'))).toBe(true);
+    expect(row2.every((t) => !t.includes('…'))).toBe(true);
+  });
+
+  it('startrun: первый тап в меню просит подтверждение, прогон не запускается', async () => {
     const { run } = seedRun(database, { runStatus: 'pending', taskStatus: 'pending' });
-    pressCallback(`startrun:${run.id}`);
+    const menu = await openRunMenu(run.id);
+
+    pressCallback(`startrun:${run.id}`, menu.text, menu.messageId);
     await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
 
     expect(launchCalls).toHaveLength(0);
@@ -697,6 +745,18 @@ describe('callback_query → управление прогонами и расп
     const buttons = markup.payload.reply_markup.inline_keyboard.flat();
     expect(buttons.some((b) => b.text === '✅ Подтвердить' && b.callback_data === `cstartrun:${run.id}`)).toBe(true);
     expect(buttons.some((b) => b.text === '❌ Отмена' && b.callback_data === 'cancelconfirm')).toBe(true);
+  });
+
+  it('menuback: возврат из меню пересобирает список /status', async () => {
+    const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'success' });
+    const menu = await openRunMenu(run.id);
+
+    pressCallback('menuback', menu.text, menu.messageId);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageText' && m.payload.text.includes('Статус')));
+
+    const edit = sentMessages.find((m) => m.method === 'editMessageText' && m.payload.text.includes('Статус'));
+    expect(edit.payload.message_id).toBe(menu.messageId);
+    expect(edit.payload.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === `runmenu:${run.id}`)).toBe(true);
   });
 
   it('cstartrun: подтверждение не-pending прогона → текст ошибки launcher', async () => {
@@ -800,16 +860,144 @@ describe('callback_query → управление прогонами и расп
     expect(createRunTaskQueries(database).getByRunId(run.id)[0].status).toBe('failed');
   });
 
-  it('rundetail: отвечает новым сообщением с клетками матрицы', async () => {
+  it('rundetail: присылает матрицу-кнопки аккаунты × проекты (ТЗ-13)', async () => {
     const { run } = seedRun(database, { runStatus: 'running', taskStatus: 'failed', errorMessage: 'connection refused' });
     pressCallback(`rundetail:${run.id}`);
-    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('🔎')));
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск Run 2026-01-01')));
 
-    const detail = sentMessages.find((m) => m.method === 'sendMessage' && m.payload.text.includes('🔎'));
-    expect(detail.payload.text).toContain('Run 2026-01-01');
-    expect(detail.payload.text).toContain('Статус: running');
-    expect(detail.payload.text).toContain('Клеток: 1');
-    expect(detail.payload.text).toContain('proj1 × auto_001 — failed');
+    const detail = [...sentMessages].reverse().find((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск Run 2026-01-01'));
+    expect(detail.payload.text).toContain('▶️ Запуск Run 2026-01-01');
+    expect(detail.payload.text).toContain('Аккаунтов: 1');
+    expect(detail.payload.text).toContain('proj1');
+    expect(detail.message_id).toBeGreaterThan(0);
+    // клетка — кнопка со статусом задачи
+    const cell = detail.payload.reply_markup.inline_keyboard[0].find((b) => b.callback_data?.startsWith('mxcell:'));
+    expect(cell).toBeTruthy();
+    expect(['✅', '❌', '🔄', '⏳']).toContain(cell.text);
+  });
+
+  it('retry из матрицы: пересоздаёт прогон и перерисовывает матрицу (ТЗ-13)', async () => {
+    const { run } = seedRun(database, { runStatus: 'partial', taskStatus: 'failed' });
+    pressCallback(`rundetail:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск Run')));
+    const matrix = [...sentMessages].reverse().find((m) => m.method === 'sendMessage');
+
+    pressCallback(`retry:${run.id}`, matrix.payload.text, matrix.message_id);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageText' && m.payload.text.includes('Запуск Run')));
+
+    const edited = [...sentMessages].reverse().find((m) => m.method === 'editMessageText');
+    expect(edited.payload.message_id).toBe(matrix.message_id);
+    // новый прогон создан только из неуспешных
+    const created = createRunQueries(database).getAll(1, 100).items.find((r) => r.name.startsWith('Run ') && r.status === 'pending');
+    expect(created).toBeTruthy();
+    const answer = [...sentMessages].reverse().find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Создан прогон');
+  });
+
+  it('кнопка листания на краю: обе видны, нажатие отвечает «уже в начале/конце» (ТЗ-13)', async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ id: `pg${i}`, number: i + 1, name: `auto_${String(i + 1).padStart(3, '0')}` }));
+    ensureProfileAndProject(database);
+    const insertProfile = database.prepare(`INSERT OR IGNORE INTO profiles (id, number, name, fingerprint_seed, platform, user_agent, screen_resolution, hardware_cores, hardware_memory) VALUES (?,?,?,?,?,?,?,?,?)`);
+    for (const acc of many) insertProfile.run(acc.id, acc.number, acc.name, `s${acc.number}`, 'windows', 'ua', '1920x1080', 4, 8);
+    const runQ = createRunQueries(database);
+    const taskQ = createRunTaskQueries(database);
+    createProjectQueries(database).sync([{ name: 'proj1', display_name: 'Proj1' }]);
+    const run = runQ.create({ name: 'Pager', status: 'completed' });
+    for (const acc of many) taskQ.batchInsert(run.id, [{ project_name: 'proj1', profile_id: acc.id }]);
+
+    pressCallback(`rundetail:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск Pager')));
+    const matrix = [...sentMessages].reverse().find((m) => m.method === 'sendMessage');
+
+    // первая страница: «вверх» не двигает, но видна
+    const kb = matrix.payload.reply_markup.inline_keyboard;
+    const upBtn = kb[kb.length - 4][0]; // ряд аккаунтов идёт перед рядом проектов/действиями/«Назад»
+    expect(upBtn.text).toContain('Аккаунты');
+    pressCallback(upBtn.callback_data, matrix.payload.text, matrix.message_id);
+    await waitFor(() => sentMessages.filter((m) => m.method === 'answerCallbackQuery').length > 1);
+    let answer = [...sentMessages].reverse().find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toBe('Уже в начале');
+    // сообщение не переписывалось
+    expect(sentMessages.some((m) => m.method === 'editMessageText')).toBe(false);
+
+    // вниз → вторая страница, затем «вниз» на краю
+    pressCallback(`mx:${run.id}:0:10`, matrix.payload.text, matrix.message_id);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageText'));
+    const second = [...sentMessages].reverse().find((m) => m.method === 'editMessageText');
+    expect(second.payload.text).toMatch(/Акк\. 11-20\/25/);
+
+    pressCallback(`mx:${run.id}:0:20`, second.payload.text, second.payload.message_id);
+    await waitFor(() => sentMessages.filter((m) => m.method === 'editMessageText').length > 1);
+    const third = [...sentMessages].reverse().find((m) => m.method === 'editMessageText');
+    expect(third.payload.text).toMatch(/Акк\. 16-25\/25/);
+
+    // на последней странице «вниз» снова видна и ничего не делает
+    const kb3 = third.payload.reply_markup.inline_keyboard;
+    const downBtn = kb3[kb3.length - 4][1];
+    pressCallback(downBtn.callback_data, third.payload.text, third.payload.message_id);
+    await waitFor(() => [...sentMessages].reverse().find((m) => m.method === 'answerCallbackQuery')?.payload.text === 'Уже в конце');
+    answer = [...sentMessages].reverse().find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toBe('Уже в конце');
+  });
+
+  it('mxcell: тап по клетке показывает аккаунт, проект и статус (ТЗ-13)', async () => {
+    const { run } = seedRun(database, { runStatus: 'partial', taskStatus: 'failed', errorMessage: 'connection refused' });
+    pressCallback(`rundetail:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск Run')));
+    const matrix = [...sentMessages].reverse().find((m) => m.method === 'sendMessage');
+
+    pressCallback(`mxcell:${run.id}:0:0`, matrix.payload.text, matrix.message_id);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('🔎 Аккаунт')));
+
+    const cellMsg = [...sentMessages].reverse().find((m) => m.method === 'sendMessage' && m.payload.text.includes('🔎 Аккаунт'));
+    expect(cellMsg.payload.text).toContain('Аккаунт: 1 (auto_001)');
+    expect(cellMsg.payload.text).toContain('Проект: proj1');
+    expect(cellMsg.payload.text).toContain('Ошибка: connection refused');
+  });
+
+  it('mx: листает проекты и аккаунты, правя то же сообщение (ТЗ-13)', async () => {
+    ensureProfileAndProject(database);
+    database.prepare(`INSERT OR IGNORE INTO profiles (id, number, name, fingerprint_seed, platform, user_agent, screen_resolution, hardware_cores, hardware_memory) VALUES ('p2',2,'auto_002','s2','windows','ua','1920x1080',4,8)`).run();
+    const runQ = createRunQueries(database);
+    const taskQ = createRunTaskQueries(database);
+    createProjectQueries(database).sync(
+      Array.from({ length: 12 }, (_, i) => ({ name: `proj${i}`, display_name: `Proj${i}` }))
+    );
+    const run = runQ.create({ name: 'Matrix', status: 'completed' });
+    for (let pi = 0; pi < 12; pi += 1) {
+      for (const pid of ['p1', 'p2']) {
+        taskQ.batchInsert(run.id, [{ project_name: `proj${pi}`, profile_id: pid }]);
+      }
+    }
+    const ids = taskQ.getByRunId(run.id).map((t) => t.id);
+    for (const id of ids) taskQ.updateStatus(id, 'success');
+
+    pressCallback(`rundetail:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск Matrix')));
+    const first = [...sentMessages].reverse().find((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск Matrix'));
+    const firstMessageId = first.message_id;
+    expect(first.payload.text).toMatch(/Проекты 1-7\/12/);
+    expect(first.payload.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === `mx:${run.id}:5:0`)).toBe(true);
+
+    // сдвиг проектов вправо (последняя полная страница)
+    pressCallback(`mx:${run.id}:5:0`, first.payload.text, firstMessageId);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageText' && m.payload.text.includes('Matrix')));
+
+    const edited = [...sentMessages].reverse().find((m) => m.method === 'editMessageText' && m.payload.text.includes('Matrix'));
+    expect(edited.payload.message_id).toBe(firstMessageId);
+    expect(edited.payload.text).toMatch(/Проекты 6-12\/12/);
+    expect(edited.payload.text).toContain('proj11');
+    expect(edited.payload.text).not.toContain('proj0 ');
+  });
+
+  it('mx: устаревшее сообщение → просьба открыть детали заново', async () => {
+    const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'success' });
+    pressCallback(`mx:${run.id}:7:0`, 'старое сообщение', 12345);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Устарело');
+    expect(sentMessages.some((m) => m.method === 'editMessageText')).toBe(false);
   });
 
   it('runfailed: список упавших клеток с текстами ошибок', async () => {

@@ -44,7 +44,7 @@ function makeFetchMock() {
         }
       });
     }
-    sentMessages.push({ method, payload: body });
+    sentMessages.push({ method, payload: body, message_id: 100 + sentMessages.length + 1 });
     return Promise.resolve({
       ok: true,
       json: async () => ({ ok: true, result: { message_id: 100 + sentMessages.length, chat: { id: body.chat_id } } }),
@@ -298,13 +298,25 @@ describe('Telegram callback: missed → execute (integration)', () => {
   it('callback Run: подтверждение стартует pending-прогон', async () => {
     const run = runQ.create({ name: 'TgPending', status: 'pending' });
 
-    // 1) первый тап только просит подтверждение
+    // 1) первый тап только просит подтверждение (из меню прогона, ТЗ-13)
     queueUpdates([{
       update_id: 1,
       callback_query: {
         id: 'cb-int-start',
-        data: `startrun:${run.id}`,
+        data: `runmenu:${run.id}`,
         message: { chat: { id: CHAT }, message_id: 51, text: '📊 Статус MultiManager' },
+      },
+    }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('⚙️ Прогон:')));
+    const menu = [...sentMessages].reverse().find((m) => m.method === 'sendMessage');
+    const menuMessageId = menu.message_id;
+
+    queueUpdates([{
+      update_id: 2,
+      callback_query: {
+        id: 'cb-int-start2',
+        data: `startrun:${run.id}`,
+        message: { chat: { id: CHAT }, message_id: menuMessageId, text: menu.payload.text },
       },
     }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
@@ -312,11 +324,11 @@ describe('Telegram callback: missed → execute (integration)', () => {
 
     // 2) подтверждение запускает прогон
     queueUpdates([{
-      update_id: 2,
+      update_id: 3,
       callback_query: {
         id: 'cb-int-cstart',
         data: `cstartrun:${run.id}`,
-        message: { chat: { id: CHAT }, message_id: 51, text: '📊 Статус MultiManager' },
+        message: { chat: { id: CHAT }, message_id: menuMessageId, text: menu.payload.text },
       },
     }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery' && m.payload.text.includes('Прогон запущен')));
@@ -395,34 +407,36 @@ describe('Telegram callback: missed → execute (integration)', () => {
     cleanupRuns([run.id]);
   });
 
-  it('callback «Детали» и «Что упало» соответствуют БД', async () => {
-    ensureSecondProfile();
-    const run = runQ.createWithTasks({ name: 'TgPartial', parallel_limit: 1 }, [
-      { project_name: 'tg_proj1', profile_id: 'tg_p1' },
-      { project_name: 'tg_proj1', profile_id: 'tg_p2' },
-    ]);
-    db.prepare("UPDATE runs SET status = 'partial' WHERE id = ?").run(run.id);
-    const tasks = db.prepare('SELECT id FROM run_tasks WHERE run_id = ? ORDER BY id').all(run.id);
-    db.prepare("UPDATE run_tasks SET status = 'failed', error_message = 'boom' WHERE id = ?").run(tasks[0].id);
-    db.prepare("UPDATE run_tasks SET status = 'success' WHERE id = ?").run(tasks[1].id);
+  it('callback «Детали» (матрица) и «Что упало» соответствуют БД', async () => {
+      ensureSecondProfile();
+      const run = runQ.createWithTasks({ name: 'TgPartial', parallel_limit: 1 }, [
+        { project_name: 'tg_proj1', profile_id: 'tg_p1' },
+        { project_name: 'tg_proj1', profile_id: 'tg_p2' },
+      ]);
+      db.prepare("UPDATE runs SET status = 'partial' WHERE id = ?").run(run.id);
+      const tasks = db.prepare('SELECT id FROM run_tasks WHERE run_id = ? ORDER BY id').all(run.id);
+      db.prepare("UPDATE run_tasks SET status = 'failed', error_message = 'boom' WHERE id = ?").run(tasks[0].id);
+      db.prepare("UPDATE run_tasks SET status = 'success' WHERE id = ?").run(tasks[1].id);
 
-    // детали: клетки матрицы со статусами
-    queueUpdates([{
-      update_id: 1,
-      callback_query: {
-        id: 'cb-int-detail',
-        data: `rundetail:${run.id}`,
-        message: { chat: { id: CHAT }, message_id: 54, text: '📊 Статус MultiManager' },
-      },
-    }]);
-    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('🔎')));
+      // детали: матрица аккаунты × проекты (ТЗ-13)
+      queueUpdates([{
+        update_id: 1,
+        callback_query: {
+          id: 'cb-int-detail',
+          data: `rundetail:${run.id}`,
+          message: { chat: { id: CHAT }, message_id: 54, text: '📊 Статус MultiManager' },
+        },
+      }]);
+      await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск TgPartial')));
 
-    const detail = sentMessages.find((m) => m.method === 'sendMessage' && m.payload.text.includes('🔎'));
-    expect(detail.payload.text).toContain('TgPartial');
-    expect(detail.payload.text).toContain('Статус: partial');
-    expect(detail.payload.text).toContain('Клеток: 2');
-    expect(detail.payload.text).toContain('tg_proj1 × tg_auto_001 — failed');
-    expect(detail.payload.text).toContain('tg_proj1 × tg_auto_002 — success');
+      const detail = [...sentMessages].reverse().find((m) => m.method === 'sendMessage' && m.payload.text.includes('Запуск TgPartial'));
+      expect(detail.payload.text).toContain('Аккаунтов: 2');
+      // имя проекта видно в легенде (обрезается до ширины колонки)
+      expect(detail.payload.text).toMatch(/Проекты: 1\. tg_proj1/);
+      const cell = detail.payload.reply_markup.inline_keyboard[0].find((b) => b.callback_data?.startsWith('mxcell:'));
+      expect(cell).toBeTruthy();
+      expect(['✅', '❌']).toContain(cell.text);
+      expect(detail.payload.reply_markup.inline_keyboard.length).toBeGreaterThan(0);
 
     // упавшие: только failed с текстом ошибки
     queueUpdates([{

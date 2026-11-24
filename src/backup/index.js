@@ -67,7 +67,7 @@ function listBackups(dir = getBackupDir()) {
       const st = fs.statSync(path.join(dir, f));
       return { name: f, bytes: st.size, mtime: st.mtime.toISOString() };
     })
-    .sort((a, b) => b.mtime.localeCompare(a.mtime));
+    .sort((a, b) => b.mtime.localeCompare(a.mtime) || b.name.localeCompare(a.name));
 }
 
 /**
