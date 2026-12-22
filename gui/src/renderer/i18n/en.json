@@ -447,6 +447,13 @@
     "error": "Error",
     "retry": "Retry"
   },
+  "find": {
+    "placeholder": "Find on page",
+    "matches": "{{current}} of {{total}}",
+    "prev": "Previous match (Shift+Enter)",
+    "next": "Next match (Enter)",
+    "close": "Close (Esc)"
+  },
   "scheduler": {
     "saveAsSchedule": "Save as Schedule",
     "scheduler": "Scheduler",

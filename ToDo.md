@@ -2,6 +2,36 @@
 
 > Порядок: сначала обсуждение, потом по одной задаче переносим в TASK.md. Релиз ТЗ-4 — v1.8.0.
 
+## ТЗ-14. GUI: матрица и рансы (перф, предзаполнение, отчёт, ошибки) + Ctrl+F — В РАБОТЕ (см. TASK.md)
+
+## ТЗ-15. Фингерпринт: версии браузера и UA — В ОЧЕРЕДИ (п. 6, 11)
+- П.6: обрезка 5-компонентной версии из кэш-каталога `~/.cloakbrowser/chromium-146.0.7680.177.5`
+  до 4 компонент для `user_agent` (`src/core/cloakbrowser-version.js`, `detectVersionFromCache`);
+  ужесточить regex ручного override (`src/api/settings.js:348-350`); рандом минорных версий при
+  «Сгенерировать отпечаток» — сразу; кнопка «по умолчанию» в ProfileModal → текущая версия CloakBrowser.
+- П.11 (отложен: «возможно клоак шалит»): fingerprint-scan видит UA `Chrome/146.0.0.0` при
+  Full Version List `146.0.7680.177`; `profiles.user_agent` в браузер не передаётся (нет
+  `--user-agent`, нет CDP `setUserAgentOverride`, TS.md:199) — UA формирует движок.
+  Диагностика тест-запуском после ТЗ-14.
+
+## ТЗ-16. Прокси: очистка у аккаунта и распределение выбранным — В ОЧЕРЕДИ (п. 5, 10)
+- П.5: фикс GUI — `a-select allow-clear` ставит `undefined` → JSON выбрасывает `proxy_id` →
+  бэкенд сохраняет старый прокси; в `ProfileModal.handleOk` нормализовать `undefined → null`
+  (бэкенд чистит по `null`: `src/api/profiles.js:255`; запуск без прокси работает).
+- П.10: `profile_ids[]` в `POST /api/proxies/distribute(/preview)` (сейчас только по всем профилям,
+  `src/api/proxies.js:244-284`) + кнопка «Распределить прокси» на Profiles по паттерну bulk
+  (`selectedRowKeys`) + галка «только без прокси».
+
+## ТЗ-17. Telegram: подтверждение после retry, /status → /runs, /update — В ОЧЕРЕДИ (п. 9, 13, 14)
+- П.9 (вариант B): после `retry`/`dup` (`src/notify/telegram.js:851-865`) сразу отправлять
+  клавиатуру подтверждения запуска нового прогона (механизм `buildConfirmKeyboard` готов) —
+  минус 4 лишних тапа.
+- П.13: rename `/status` → `/runs` (код, `HELP_TEXT`, `docs/TELEGRAM.md`, тесты); мусор в командном
+  меню (compress/agents/deny) — вероятно, старый список команд в BotFather, не наш код — к вернуться.
+- П.14: команда `/update` с подтверждением (паттерн `trig → ctrig`) → `git pull --ff-only`,
+  cwd = `stAuto0_path`, таймаут, вывод с редакцией секретов (`https://token@`), ошибки — сообщением,
+  рабочий код не ломаем; git — из PATH.
+
 ## ТЗ-10. Убрать task-пуши Telegram (оставить run/scheduler) — ВЫПОЛНЕНО (см. TASK.md, v1.8.3)
 
 ## ТЗ-9. Управление прогонами и расписаниями из Telegram — ВЫПОЛНЕНО (см. TASK.md, v1.8.2)

@@ -6,6 +6,7 @@
       </Layout>
     </div>
     <BrowserDownload />
+    <FindBar />
     <a-modal v-model:open="showMissed" :title="t('automation.missedRunsTitle')" :footer="null" width="700px">
       <div class="mb-2 text-sm">{{ t('automation.totalMissed', { count: store.missedRuns.length }) }}</div>
       <a-list :data-source="displayedMissed" bordered>
@@ -37,6 +38,7 @@ import { useTranslation } from 'i18next-vue';
 import { message } from 'ant-design-vue';
 import Layout from './components/Layout.vue';
 import BrowserDownload from './components/BrowserDownload.vue';
+import FindBar from './components/FindBar.vue';
 import { useAppStore } from './stores/app.js';
 import { useTheme } from './composables/useTheme.js';
 import { useAutomationStore } from './stores/automation.js';

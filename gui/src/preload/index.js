@@ -17,6 +17,8 @@ const ALLOWED_INVOKE = new Set([
   'browser:diagnostics',
   'app:set-zoom',
   'app:get-zoom',
+  'find-in-page:find',
+  'find-in-page:stop',
   'backup:save-as',
   'core:restart',
 ]);
@@ -59,6 +61,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (event, factor) => callback(factor);
     ipcRenderer.on('app:zoom-changed', handler);
     return () => ipcRenderer.removeListener('app:zoom-changed', handler);
+  },
+
+  // Поиск по странице GUI (ТЗ-14 шаг 1): Ctrl+F → панель FindBar.
+  findInPage: (text, opts) => ipcRenderer.invoke('find-in-page:find', { text, ...(opts || {}) }),
+  stopFindInPage: () => ipcRenderer.invoke('find-in-page:stop'),
+  onFindInPageOpen: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('find-in-page:open', handler);
+    return () => ipcRenderer.removeListener('find-in-page:open', handler);
+  },
+  onFindInPageResult: (callback) => {
+    const handler = (event, result) => callback(result);
+    ipcRenderer.on('find-in-page:result', handler);
+    return () => ipcRenderer.removeListener('find-in-page:result', handler);
   },
 
   ptyStart: (filePath) => {

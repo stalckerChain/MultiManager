@@ -447,6 +447,13 @@
     "error": "Ошибка",
     "retry": "Повторить"
   },
+  "find": {
+    "placeholder": "Найти на странице",
+    "matches": "{{current}} из {{total}}",
+    "prev": "Предыдущее совпадение (Shift+Enter)",
+    "next": "Следующее совпадение (Enter)",
+    "close": "Закрыть (Esc)"
+  },
   "scheduler": {
     "saveAsSchedule": "Сохранить как расписание",
     "scheduler": "Расписание",

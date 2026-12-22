@@ -229,6 +229,39 @@ if (process.platform === 'win32') {
     } else if (key === '0') {
       event.preventDefault();
       applyZoom(1);
+    } else if (key === 'f' || key === 'F') {
+      // Поиск по странице GUI (ТЗ-14 шаг 1): Ctrl+F → панель поиска в renderer.
+      event.preventDefault();
+      if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('find-in-page:open');
+      }
+    }
+  });
+
+  // Поиск по странице (ТЗ-14 шаг 1): findInPage/stopFindInPage + счётчик совпадений.
+  ipcMain.handle('find-in-page:find', (_event, opts) => {
+    if (!mainWindow || mainWindow.webContents.isDestroyed()) return null;
+    const text = typeof opts?.text === 'string' ? opts.text : '';
+    if (!text) return null;
+    return mainWindow.webContents.findInPage(text, {
+      forward: opts?.forward !== false,
+      findNext: Boolean(opts?.findNext),
+      matchCase: false,
+    });
+  });
+  ipcMain.handle('find-in-page:stop', () => {
+    if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.stopFindInPage('clearSelection');
+    }
+  });
+  mainWindow.webContents.on('found-in-page', (_e, result) => {
+    if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('find-in-page:result', {
+        requestId: result.requestId,
+        activeMatch: result.activeMatch,
+        matches: result.matches,
+        finalUpdate: result.finalUpdate,
+      });
     }
   });
 

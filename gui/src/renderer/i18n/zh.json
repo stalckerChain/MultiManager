@@ -446,6 +446,13 @@
     "success": "成功",
     "error": "错误"
   },
+  "find": {
+    "placeholder": "在页面中查找",
+    "matches": "{{current}} / {{total}}",
+    "prev": "上一个匹配 (Shift+Enter)",
+    "next": "下一个匹配 (Enter)",
+    "close": "关闭 (Esc)"
+  },
   "scheduler": {
     "saveAsSchedule": "保存为计划",
     "scheduler": "计划任务",
