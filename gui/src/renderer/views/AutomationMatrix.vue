@@ -46,12 +46,13 @@
       <a-table
         :columns="columns"
         :data-source="filteredProfiles"
-        :pagination="false"
+        :pagination="pagination"
         :scroll="{ x: 'max-content', y: 'calc(100vh - 300px)' }"
         size="small"
         row-key="id"
         :loading="store.loading"
         :row-class-name="rowClassName"
+        @change="handleTableChange"
         bordered
       >
         <template #headerCell="{ column }">
@@ -74,10 +75,13 @@
           </template>
           <template v-else-if="column.dataIndex.startsWith('proj_')">
             <div class="flex justify-center">
-              <span @click="handleCellClick($event, record.id, column.projectName)">
-                <a-checkbox
+              <span @click="handleCellClick($event, record.id, column.projectName)" class="inline-flex cursor-pointer">
+                <input
+                  type="checkbox"
+                  class="matrix-cell-check"
                   :checked="isChecked(record.id, column.projectName)"
                   :disabled="!isCellSelectable(record.id, column.projectName)"
+                  tabindex="-1"
                 />
               </span>
             </div>
@@ -154,12 +158,13 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useTranslation } from 'i18next-vue';
 import { message } from 'ant-design-vue';
 import { ReloadOutlined } from '@ant-design/icons-vue';
 import { useAutomationStore } from '../stores/automation.js';
+import { createPageSizeStore } from '../utils/page-size.js';
 import client from '../api/client.js';
 
 const { t } = useTranslation();
@@ -167,6 +172,44 @@ const router = useRouter();
 const store = useAutomationStore();
 
 const searchQuery = ref('');
+// Debounced query applied to filtering: avoids re-filtering/re-rendering
+// the whole table on every keystroke (~250ms per TASK.md step 2.3).
+const appliedQuery = ref('');
+let searchTimer = null;
+watch(searchQuery, (value) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    appliedQuery.value = value;
+  }, 250);
+});
+
+// Window of rows via built-in a-table pagination (ant-design-vue 4.x has no
+// `virtual` prop) — DOM holds at most `pageSize` rows instead of all profiles.
+const matrixPageSize = createPageSizeStore('multimanager.matrix.pageSize');
+const current = ref(1);
+const pageSize = ref(matrixPageSize.get());
+const pagination = computed(() => ({
+  current: current.value,
+  pageSize: pageSize.value,
+  showSizeChanger: true,
+  pageSizeOptions: ['10', '20', '50', '100'],
+}));
+
+function handleTableChange(p) {
+  if (p.pageSize !== pageSize.value) {
+    pageSize.value = p.pageSize;
+    matrixPageSize.set(p.pageSize);
+    current.value = 1;
+  } else {
+    current.value = p.current;
+  }
+}
+
+// Reset to first page when the filter changes, so the user never lands on an
+// empty page left over from the previous query.
+watch(appliedQuery, () => {
+  current.value = 1;
+});
 const showCreateModal = ref(false);
 const creating = ref(false);
 const newRunName = ref('');
@@ -214,8 +257,8 @@ const columns = computed(() => {
 });
 
 const filteredProfiles = computed(() => {
-  if (!searchQuery.value) return store.profiles;
-  const q = searchQuery.value.toLowerCase();
+  if (!appliedQuery.value) return store.profiles;
+  const q = appliedQuery.value.toLowerCase();
   return store.profiles.filter(p =>
     p.name.toLowerCase().includes(q) || String(p.number).includes(q)
   );
@@ -224,6 +267,29 @@ const filteredProfiles = computed(() => {
 const selectedCells = ref({});
 const lastSelectedKey = ref(null);
 
+// --- O(1) lookups for hot paths (500 profiles × 10+ projects) -------------
+const activeProjects = computed(() => store.projects.filter(p => p.is_active));
+const activeProjectNames = computed(() => activeProjects.value.map(p => p.name));
+
+// Project name → Set of allowed profile ids; null = all profiles allowed,
+// undefined = project missing or inactive.
+const allowedSets = computed(() => {
+  const map = new Map();
+  for (const proj of activeProjects.value) {
+    map.set(proj.name, proj.allowed_profile_ids == null ? null : new Set(proj.allowed_profile_ids));
+  }
+  return map;
+});
+
+// Keys of matrix entries currently enabled on the server.
+const matrixEnabledKeys = computed(() => {
+  const keys = new Set();
+  for (const m of store.matrix) {
+    if (m.is_enabled) keys.add(getCellKey(m.profile_id, m.project_name));
+  }
+  return keys;
+});
+
 function getCellKey(profileId, projectName) {
   return `${profileId}::${projectName}`;
 }
@@ -231,37 +297,31 @@ function getCellKey(profileId, projectName) {
 function isChecked(profileId, projectName) {
   const key = getCellKey(profileId, projectName);
   if (selectedCells.value[key] !== undefined) return selectedCells.value[key];
-  const entry = store.matrix.find(
-    m => m.profile_id === profileId && m.project_name === projectName
-  );
-  return entry ? Boolean(entry.is_enabled) : false;
+  return matrixEnabledKeys.value.has(key);
 }
 
 const selectedCount = computed(() => {
   let count = 0;
   const cells = selectedCells.value;
-  const activeProjects = store.projects.filter(p => p.is_active);
-  const activeProjectNames = new Set(activeProjects.map(p => p.name));
-  const matrix = store.matrix;
+  const activeNames = new Set(activeProjectNames.value);
+  const allowed = allowedSets.value;
 
   for (const key in cells) {
     if (!cells[key]) continue;
     const [profileId, projectName] = key.split('::');
-    if (!activeProjectNames.has(projectName)) continue;
-    const proj = activeProjects.find(p => p.name === projectName);
-    const allowedIds = getResolvedAllowedIds(proj);
-    if (!allowedIds.includes(profileId)) continue;
+    if (!activeNames.has(projectName)) continue;
+    const set = allowed.get(projectName);
+    if (set && !set.has(profileId)) continue;
     count++;
   }
 
-  for (const entry of matrix) {
+  for (const entry of store.matrix) {
     if (!entry.is_enabled) continue;
-    if (!activeProjectNames.has(entry.project_name)) continue;
+    if (!activeNames.has(entry.project_name)) continue;
     const key = getCellKey(entry.profile_id, entry.project_name);
     if (key in cells) continue;
-    const proj = activeProjects.find(p => p.name === entry.project_name);
-    const allowedIds = getResolvedAllowedIds(proj);
-    if (!allowedIds.includes(entry.profile_id)) continue;
+    const set = allowed.get(entry.project_name);
+    if (set && !set.has(entry.profile_id)) continue;
     count++;
   }
 
@@ -273,24 +333,14 @@ function toggleCell(profileId, projectName) {
   selectedCells.value[key] = !isChecked(profileId, projectName);
 }
 
-function isProfileAllowed(profileId, allowedProfileIds) {
-  if (allowedProfileIds == null) return true;
-  return allowedProfileIds.includes(profileId);
-}
-
-function getResolvedAllowedIds(proj) {
-  if (proj?.allowed_profile_ids == null) return store.profiles.map(p => p.id);
-  return proj.allowed_profile_ids;
-}
-
 function getActiveProjects() {
-  return store.projects.filter(p => p.is_active);
+  return activeProjects.value;
 }
 
 function isCellSelectable(profileId, projectName) {
-  const proj = getActiveProjects().find(p => p.name === projectName);
-  if (!proj) return false;
-  return isProfileAllowed(profileId, proj.allowed_profile_ids);
+  const set = allowedSets.value.get(projectName);
+  if (set === undefined) return false; // unknown or inactive project
+  return set === null || set.has(profileId);
 }
 
 function isCheckedByKey(key) {
@@ -357,11 +407,10 @@ function rowClassName(_record, index) {
 }
 
 function handleCellClick(event, profileId, projectName) {
-  const activeProjects = store.projects.filter(p => p.is_active);
-  const activeProjectNames = activeProjects.map(p => p.name);
-  const targetProj = activeProjects.find(p => p.name === projectName);
-  const targetAllowedIds = getResolvedAllowedIds(targetProj);
-  if (!targetAllowedIds.includes(profileId)) return;
+  // Original semantics: missing/inactive project → all profiles allowed here;
+  // a disallowed profile blocks the click.
+  const targetSet = allowedSets.value.get(projectName);
+  if (targetSet && !targetSet.has(profileId)) return;
 
   const key = getCellKey(profileId, projectName);
 
@@ -373,9 +422,9 @@ function handleCellClick(event, profileId, projectName) {
 
   const [anchorProfileId, anchorProjectName] = lastSelectedKey.value.split('::');
   const anchorProfileExists = filteredProfiles.value.some(p => p.id === anchorProfileId);
-  const anchorProjectExists = activeProjectNames.includes(anchorProjectName);
+  const anchorProjectExists = activeProjectNames.value.includes(anchorProjectName);
   const targetProfileExists = filteredProfiles.value.some(p => p.id === profileId);
-  const targetProjectExists = activeProjectNames.includes(projectName);
+  const targetProjectExists = activeProjectNames.value.includes(projectName);
 
   if (!anchorProfileExists || !anchorProjectExists || !targetProfileExists || !targetProjectExists) {
     toggleCell(profileId, projectName);
@@ -386,8 +435,8 @@ function handleCellClick(event, profileId, projectName) {
   const rowIds = filteredProfiles.value.map(p => p.id);
   const anchorRowIdx = rowIds.indexOf(anchorProfileId);
   const targetRowIdx = rowIds.indexOf(profileId);
-  const anchorColIdx = activeProjectNames.indexOf(anchorProjectName);
-  const targetColIdx = activeProjectNames.indexOf(projectName);
+  const anchorColIdx = activeProjectNames.value.indexOf(anchorProjectName);
+  const targetColIdx = activeProjectNames.value.indexOf(projectName);
 
   const rowStart = Math.min(anchorRowIdx, targetRowIdx);
   const rowEnd = Math.max(anchorRowIdx, targetRowIdx);
@@ -395,16 +444,15 @@ function handleCellClick(event, profileId, projectName) {
   const colEnd = Math.max(anchorColIdx, targetColIdx);
 
   const anchorEnabled = isChecked(anchorProfileId, anchorProjectName);
+  const allowed = allowedSets.value;
 
   for (let r = rowStart; r <= rowEnd; r++) {
     const pid = rowIds[r];
     for (let c = colStart; c <= colEnd; c++) {
-      const pname = activeProjectNames[c];
-      const proj = activeProjects.find(p => p.name === pname);
-      const allowedIds = getResolvedAllowedIds(proj);
-      if (!allowedIds.includes(pid)) continue;
-      const cellKey = getCellKey(pid, pname);
-      selectedCells.value[cellKey] = anchorEnabled;
+      const pname = activeProjectNames.value[c];
+      const set = allowed.get(pname);
+      if (set && !set.has(pid)) continue;
+      selectedCells.value[getCellKey(pid, pname)] = anchorEnabled;
     }
   }
 }
@@ -424,15 +472,15 @@ async function handleSyncProjects() {
 function getEnabledEntries() {
   const entries = [];
   // Only include active projects
-  const activeProjects = store.projects.filter(p => p.is_active);
-  for (const proj of activeProjects) {
-    const allowedIds = getResolvedAllowedIds(proj);
+  const allowed = allowedSets.value;
+  for (const proj of activeProjects.value) {
+    const set = allowed.get(proj.name);
     for (const prof of store.profiles) {
-      if (!allowedIds.includes(prof.id)) continue;
+      if (set && !set.has(prof.id)) continue;
       const key = getCellKey(prof.id, proj.name);
       const enabled = selectedCells.value[key] !== undefined
         ? selectedCells.value[key]
-        : (store.matrix.find(m => m.profile_id === prof.id && m.project_name === proj.name)?.is_enabled || false);
+        : matrixEnabledKeys.value.has(key);
       entries.push({ project_name: proj.name, profile_id: prof.id, is_enabled: enabled ? 1 : 0 });
     }
   }

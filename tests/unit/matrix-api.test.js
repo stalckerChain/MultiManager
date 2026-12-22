@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
 import express from 'express';
 import request from 'supertest';
 import Database from 'better-sqlite3';
@@ -75,6 +76,35 @@ describe('GET /api/matrix', () => {
       expect(entry).toHaveProperty('is_enabled');
       expect(entry).toHaveProperty('profile_name');
     });
+  });
+
+  it('enriches matrix entries with profile_name and project_display', async () => {
+    const res = await request(app).get('/api/matrix');
+    const entry = res.body.matrix.find(e => e.project_name === 'concrete' && e.profile_id === 'p1');
+    expect(entry.profile_name).toBe('auto_001');
+    expect(entry.project_display).toBe('Concrete');
+  });
+
+  it('trims profile payload to fields the GUI uses (id, name, number)', async () => {
+    const res = await request(app).get('/api/matrix');
+    expect(res.body.profiles.length).toBe(2);
+    res.body.profiles.forEach(p => {
+      expect(Object.keys(p).sort()).toEqual(['id', 'name', 'number']);
+      // heavy columns must not be shipped
+      expect(p).not.toHaveProperty('user_agent');
+      expect(p).not.toHaveProperty('fingerprint_seed');
+      expect(p).not.toHaveProperty('platform');
+      expect(p).not.toHaveProperty('screen_resolution');
+    });
+  });
+
+  it('enrichment goes through Map lookups, not Array.find (O(N²) removed)', () => {
+    const src = readFileSync(new URL('../../src/api/matrix.js', import.meta.url), 'utf8');
+    expect(src).toContain('new Map(');
+    expect(src).not.toContain('profileList.find(');
+    expect(src).not.toContain('activeProjects.find(');
+    // account range matching is Set-based too
+    expect(src).toContain('new Set(_parseAccountRanges(');
   });
 });
 

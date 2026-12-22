@@ -60,3 +60,19 @@ body {
 .light .striped-row > td.ant-table-cell-fix-right {
   background-color: rgba(15, 23, 42, 0.05);
 }
+
+/* Matrix cell checkbox: lightweight native input (task step 2).
+   pointer-events: none — the wrapping <span> handles the click, so there is
+   exactly one toggle path; :checked stays fully controlled by Vue. */
+.matrix-cell-check {
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+  accent-color: var(--accent, #3b82f6);
+  pointer-events: none;
+}
+
+.matrix-cell-check:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
