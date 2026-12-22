@@ -31,6 +31,9 @@
               <PlayCircleOutlined />
               {{ t('automation.triggerRun') }}
             </a-button>
+            <a-button size="small" @click="handleEditTasks(record)">
+              {{ t('automation.editTasks') }}
+            </a-button>
             <a-button size="small" @click="openEdit(record)">{{ t('common.save') }}</a-button>
             <a-popconfirm :title="t('automation.confirmDeleteSchedule')" @confirm="handleDelete(record.id)">
               <a-button size="small" danger>{{ t('common.delete') }}</a-button>
@@ -139,6 +142,10 @@ async function handleDelete(id) {
     await store.deleteSchedule(id);
     message.success(t('automation.scheduleDeleted'));
   } catch (e) { message.error(e.response?.data?.error || e.message); }
+}
+
+function handleEditTasks(record) {
+  router.push({ path: '/automation/matrix', query: { editSchedule: record.id } });
 }
 
 async function toggleActive(record, checked) {

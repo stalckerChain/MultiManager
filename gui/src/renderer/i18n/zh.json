@@ -418,7 +418,14 @@
     "triggerRun": "启动",
     "triggerSuccess": "已手动创建运行：{{id}}",
     "triggerInactive": "计划已停用",
-    "triggerNoTasks": "模板中没有有效任务"
+    "triggerNoTasks": "模板中没有有效任务",
+    "editTasks": "编辑任务",
+    "edit": "编辑",
+    "editingSchedule": "正在编辑计划任务「{{name}}」",
+    "editingRun": "正在编辑运行任务「{{name}}」",
+    "scheduleNotFound": "未找到计划",
+    "runNotFound": "未找到运行",
+    "scheduleProcessing": "无法保存选择：计划正在执行"
   },
   "confirmDelete": {
     "ok": "确定",

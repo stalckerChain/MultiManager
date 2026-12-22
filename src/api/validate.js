@@ -193,6 +193,12 @@ const projectUpdateSchema = z.object({
 const runCreateSchema = z.object({
   name: z.string().max(200).optional(),
   parallel_limit: z.number().int().min(1).max(50).optional(),
+  // Опциональные пары задач (ТЗ-14 шаг 3): структурная валидация — ниже в
+  // роуте (getPairsStructureError + проверка существования в БД).
+  pairs: z.array(z.object({
+    project_name: z.string().min(1),
+    profile_id: z.string().min(1),
+  })).optional(),
 });
 
 // --- Cookies ---

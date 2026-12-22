@@ -418,7 +418,14 @@
     "triggerRun": "Start",
     "triggerSuccess": "Manual run created: {{id}}",
     "triggerInactive": "Schedule is inactive",
-    "triggerNoTasks": "Template has no valid tasks"
+    "triggerNoTasks": "Template has no valid tasks",
+    "editTasks": "Edit tasks",
+    "edit": "Edit",
+    "editingSchedule": "Editing schedule tasks “{{name}}”",
+    "editingRun": "Editing run tasks “{{name}}”",
+    "scheduleNotFound": "Schedule not found",
+    "runNotFound": "Run not found",
+    "scheduleProcessing": "Couldn't save the selection: the schedule is running"
   },
   "confirmDelete": {
     "ok": "OK",

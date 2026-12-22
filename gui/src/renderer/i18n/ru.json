@@ -418,7 +418,14 @@
     "triggerRun": "Старт",
     "triggerSuccess": "Ручной запуск создан: {{id}}",
     "triggerInactive": "Расписание выключено",
-    "triggerNoTasks": "В шаблоне нет валидных задач"
+    "triggerNoTasks": "В шаблоне нет валидных задач",
+    "editTasks": "Редактировать задачи",
+    "edit": "Редактировать",
+    "editingSchedule": "Редактирование задач расписания «{{name}}»",
+    "editingRun": "Редактирование задач прогона «{{name}}»",
+    "scheduleNotFound": "Расписание не найдено",
+    "runNotFound": "Прогон не найден",
+    "scheduleProcessing": "Не смогли сохранить отметки: расписание выполняется"
   },
   "confirmDelete": {
     "ok": "OK",

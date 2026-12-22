@@ -29,6 +29,28 @@
       </div>
     </div>
 
+    <div
+      v-if="editMode"
+      class="mb-4 flex items-center justify-between gap-3 rounded border border-blue-500/40 bg-blue-500/10 px-4 py-2"
+    >
+      <span class="font-semibold text-blue-200">
+        {{ editMode.mode === 'schedule'
+          ? t('automation.editingSchedule', { name: editName })
+          : t('automation.editingRun', { name: editName }) }}
+      </span>
+      <a-space>
+        <a-button
+          v-if="editMode.mode === 'schedule'"
+          type="primary"
+          :loading="updatingSchedule"
+          @click="handleUpdateSchedulePreselected"
+        >
+          {{ t('automation.updateSchedule') }}
+        </a-button>
+        <a-button @click="cancelEditMode">{{ t('common.cancel') }}</a-button>
+      </a-space>
+    </div>
+
     <div v-if="store.error" class="text-center py-8 text-red-400">
       <p class="mb-2">{{ t('common.error') }}: {{ store.error }}</p>
       <a-button @click="store.fetchMatrix()">{{ t('common.retry') }}</a-button>
@@ -159,17 +181,33 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRouter, useRoute } from 'vue-router';
 import { useTranslation } from 'i18next-vue';
 import { message } from 'ant-design-vue';
 import { ReloadOutlined } from '@ant-design/icons-vue';
 import { useAutomationStore } from '../stores/automation.js';
 import { createPageSizeStore } from '../utils/page-size.js';
+import { buildLocalMatrixMap } from '../utils/matrix-edit.js';
 import client from '../api/client.js';
 
 const { t } = useTranslation();
 const router = useRouter();
+const route = useRoute();
 const store = useAutomationStore();
+
+// --- Режим редактирования задач расписания/ранса (ТЗ-14 шаг 3) -----------
+// /automation/matrix?editSchedule=<id> | ?editRun=<id>
+const modeKey = computed(() => {
+  if (route.query.editSchedule) return `schedule:${route.query.editSchedule}`;
+  if (route.query.editRun) return `run:${route.query.editRun}`;
+  return '';
+});
+const editMode = computed(() => {
+  if (!modeKey.value) return null;
+  const [mode, id] = modeKey.value.split(':');
+  return { mode, id };
+});
+const editName = ref('');
 
 const searchQuery = ref('');
 // Debounced query applied to filtering: avoids re-filtering/re-rendering
@@ -501,6 +539,32 @@ async function openCreateModal() {
 }
 
 async function handleCreateRun() {
+  // Режим редактирования прогона (ТЗ-14 шаг 3): пары через параметр pairs,
+  // PUT /api/matrix не вызывается.
+  if (editMode.value?.mode === 'run') {
+    const pairs = getSelectedPairs();
+    if (pairs.length === 0) {
+      message.warning(t('automation.noCellsSelected'));
+      return;
+    }
+    creating.value = true;
+    try {
+      await store.createRun({
+        name: newRunName.value || undefined,
+        parallel_limit: newRunParallelLimit.value,
+        pairs,
+      });
+      message.success(t('automation.runCreated'));
+      showCreateModal.value = false;
+      router.push('/automation/runs');
+    } catch (err) {
+      message.error(err.message);
+    } finally {
+      creating.value = false;
+    }
+    return;
+  }
+
   const entries = getEnabledEntries();
   if (entries.length === 0) {
     message.warning(t('automation.noCellsSelected'));
@@ -613,11 +677,117 @@ async function handleUpdateSchedule() {
   }
 }
 
+// --- Режим редактирования: предзаполнение, баннер, сохранение ------------
+
+function editSourcePath() {
+  return editMode.value?.mode === 'run' ? '/automation/runs' : '/automation/scheduler';
+}
+
+function exitEditMode() {
+  selectedCells.value = {};
+  editName.value = '';
+  selectedScheduleId.value = null;
+  router.push(editSourcePath());
+}
+
+async function loadEditPreset() {
+  const target = editMode.value;
+  if (!target) return;
+  try {
+    let tasks;
+    if (target.mode === 'schedule') {
+      const schedules = await store.fetchSchedules();
+      const sched = (schedules || []).find(s => s.id === target.id);
+      if (!sched || !sched.template_run_id) {
+        message.error(t('automation.scheduleNotFound'));
+        exitEditMode();
+        return;
+      }
+      editName.value = sched.name;
+      // расписание предвыбрано для «Обновить расписание»
+      selectedScheduleId.value = sched.id;
+      const { data } = await client.get(`/api/runs/${sched.template_run_id}`);
+      tasks = data?.tasks || [];
+    } else {
+      const { data } = await client.get(`/api/runs/${target.id}`);
+      if (!data?.id) {
+        message.error(t('automation.runNotFound'));
+        exitEditMode();
+        return;
+      }
+      editName.value = data.name;
+      tasks = data.tasks || [];
+    }
+    // Только локальная карта: пары шаблона — отмечены, остальные — сняты;
+    // серверное состояние матрицы не смешивается.
+    selectedCells.value = buildLocalMatrixMap(tasks, activeProjects.value, store.profiles);
+    lastSelectedKey.value = null;
+  } catch (err) {
+    if (err.response?.status === 404) {
+      message.error(target.mode === 'schedule'
+        ? t('automation.scheduleNotFound')
+        : t('automation.runNotFound'));
+      exitEditMode();
+    } else {
+      message.error(err.message);
+    }
+  }
+}
+
+function cancelEditMode() {
+  exitEditMode();
+}
+
+async function handleUpdateSchedulePreselected() {
+  const pairs = getSelectedPairs();
+  if (pairs.length === 0) {
+    message.warning(t('automation.noCellsSelected'));
+    return;
+  }
+  updatingSchedule.value = true;
+  try {
+    await store.updateSchedule(selectedScheduleId.value, { pairs });
+    message.success(t('automation.scheduleUpdated'));
+    // остаёмся в режиме — можно продолжать правки
+  } catch (err) {
+    if (err.response?.status === 409) {
+      // флоу не ломаем: остаёмся в режиме
+      message.warning(t('automation.scheduleProcessing'));
+    } else {
+      message.error(err.response?.data?.error || err.message);
+    }
+  } finally {
+    updatingSchedule.value = false;
+  }
+}
+
+watch(modeKey, async (val, old) => {
+  if (val === old) return;
+  if (!val && old) {
+    // вышли из режима, оставаясь на матрице — перечитываем с сервера
+    selectedCells.value = {};
+    editName.value = '';
+    selectedScheduleId.value = null;
+    await store.fetchMatrix();
+    return;
+  }
+  if (val && !old) {
+    // вошли в режим со страницы матрицы
+    if (!store.projects.length) await store.fetchMatrix();
+    await loadEditPreset();
+    return;
+  }
+  if (val) await loadEditPreset(); // сменился id режима
+});
+
 onMounted(async () => {
   await store.fetchMatrix();
   // Auto-sync if no projects found
   if (store.projects.length === 0 && !store.error) {
     await handleSyncProjects();
+  }
+  if (editMode.value) {
+    await loadEditPreset();
   }
 });
 </script>

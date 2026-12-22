@@ -3,7 +3,7 @@ import express from 'express';
 import request from 'supertest';
 import Database from 'better-sqlite3';
 import { createTables } from '../../src/db/schema';
-import { createProjectQueries, createRunQueries, createRunTaskQueries, createMatrixQueries, createSystemConfigQueries } from '../../src/db/queries';
+import { createProjectQueries, createRunQueries, createRunTaskQueries, createMatrixQueries, createSystemConfigQueries, createProfileQueries } from '../../src/db/queries';
 import { createRunsRouter } from '../../src/api/runs';
 
 describe('POST /api/runs', () => {
@@ -236,5 +236,121 @@ describe('POST /api/runs/:id/cancel', () => {
   it('returns 404 for non-existent run', async () => {
     const res = await request(app).post('/api/runs/nonexistent/cancel');
     expect(res.status).toBe(404);
+  });
+});
+
+// ТЗ-14 шаг 3: POST /api/runs + опциональный pairs
+describe('POST /api/runs с pairs (ТЗ-14 шаг 3)', () => {
+  let db, app, runQueries, runTaskQueries, matrix, configCount;
+
+  beforeEach(() => {
+    db = new Database(':memory:');
+    db.pragma('foreign_keys = ON');
+    createTables(db);
+
+    db.prepare(`INSERT INTO profiles (id, number, name, fingerprint_seed, platform, user_agent, screen_resolution, hardware_cores, hardware_memory)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run('p1', 1, 'auto_001', 's1', 'windows', 'ua', '1920x1080', 4, 8);
+    db.prepare(`INSERT INTO profiles (id, number, name, fingerprint_seed, platform, user_agent, screen_resolution, hardware_cores, hardware_memory)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run('p2', 2, 'auto_002', 's2', 'windows', 'ua', '1920x1080', 4, 8);
+
+    const projects = createProjectQueries(db);
+    projects.sync([
+      { name: 'concrete', display_name: 'Concrete' },
+      { name: 'allscale', display_name: 'AllScale' },
+    ]);
+
+    matrix = createMatrixQueries(db);
+    matrix.batchUpdate([
+      { project_name: 'concrete', profile_id: 'p1', is_enabled: 1 },
+      { project_name: 'concrete', profile_id: 'p2', is_enabled: 1 },
+    ]);
+    configCount = db.prepare('SELECT COUNT(*) AS c FROM project_profile_config').get().c;
+
+    runQueries = createRunQueries(db);
+    runTaskQueries = createRunTaskQueries(db);
+    app = express();
+    app.use(express.json());
+    app.use('/api/runs', createRunsRouter({
+      runQueries,
+      runTaskQueries,
+      matrixQueries: matrix,
+      projectQueries: projects,
+      profileQueries: createProfileQueries(db),
+    }));
+  });
+
+  it('создаёт run из пар; project_profile_config не меняется', async () => {
+    const res = await request(app).post('/api/runs').send({
+      name: 'Pairs Run',
+      pairs: [
+        { project_name: 'allscale', profile_id: 'p2' },
+        { project_name: 'concrete', profile_id: 'p1' },
+      ],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.tasks_created).toBe(2);
+
+    const tasks = runTaskQueries.getByRunId(res.body.run_id);
+    const got = tasks.map(t => `${t.project_name}::${t.profile_id}`).sort();
+    expect(got).toEqual(['allscale::p2', 'concrete::p1']);
+
+    // в project_profile_config ничего не пишется
+    expect(db.prepare('SELECT COUNT(*) AS c FROM project_profile_config').get().c).toBe(configCount);
+    expect(matrix.getEnabledPairs().length).toBe(2);
+    const run = runQueries.getById(res.body.run_id);
+    expect(run.total_tasks).toBe(2);
+  });
+
+  it('пары работают независимо от состояния матрицы (даже если всё выключено)', async () => {
+    matrix.batchUpdate([
+      { project_name: 'concrete', profile_id: 'p1', is_enabled: 0 },
+      { project_name: 'concrete', profile_id: 'p2', is_enabled: 0 },
+    ]);
+    const res = await request(app).post('/api/runs').send({
+      pairs: [{ project_name: 'concrete', profile_id: 'p1' }],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.tasks_created).toBe(1);
+  });
+
+  it('без pairs — прежнее поведение (задачи из матрицы)', async () => {
+    const res = await request(app).post('/api/runs').send({ name: 'Matrix Run' });
+    expect(res.status).toBe(201);
+    expect(res.body.tasks_created).toBe(2);
+    const tasks = runTaskQueries.getByRunId(res.body.run_id);
+    expect(tasks.every(t => t.project_name === 'concrete')).toBe(true);
+  });
+
+  it('400: пустой массив pairs', async () => {
+    const res = await request(app).post('/api/runs').send({ pairs: [] });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/non-empty/);
+  });
+
+  it('400: дубликаты пар', async () => {
+    const res = await request(app).post('/api/runs').send({
+      pairs: [
+        { project_name: 'concrete', profile_id: 'p1' },
+        { project_name: 'concrete', profile_id: 'p1' },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/unique/);
+  });
+
+  it('400: несуществующий профиль', async () => {
+    const res = await request(app).post('/api/runs').send({
+      pairs: [{ project_name: 'concrete', profile_id: 'ghost' }],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/profile not found/);
+  });
+
+  it('400: несуществующий проект', async () => {
+    const res = await request(app).post('/api/runs').send({
+      pairs: [{ project_name: 'ghost_proj', profile_id: 'p1' }],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/project not found/);
   });
 });

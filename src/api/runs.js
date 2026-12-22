@@ -3,9 +3,10 @@ const { spawn } = require('child_process');
 const path = require('path');
 const os = require('os');
 const { getDatabase } = require('../db');
-const { createRunQueries, createRunTaskQueries, createMatrixQueries, createSystemConfigQueries, createProfileQueries, readIntConfig } = require('../db/queries');
+const { createRunQueries, createRunTaskQueries, createMatrixQueries, createSystemConfigQueries, createProfileQueries, createProjectQueries, readIntConfig } = require('../db/queries');
 const { RunExecutor } = require('../executor');
 const { stopProfile } = require('./browser');
+const { getPairsStructureError, validatePairsRefs } = require('./schedules');
 const { validate, runCreateSchema } = require('./validate');
 const { logger } = require('../logger');
 // keep signature for logging redaction test: (taskId, status, exitCode, logPath, attempts, errorMessage)
@@ -149,11 +150,24 @@ function createRunsRouter(opts = {}) {
   });
 
   router.post('/', validate(runCreateSchema), (req, res) => {
-    const { name, parallel_limit } = req.body;
+    const { name, parallel_limit, pairs } = req.body;
 
-    const enabledPairs = getMatrix().getEnabledPairs();
-    if (enabledPairs.length === 0) {
-      return res.status(400).json({ error: 'No enabled entries in matrix' });
+    // ТЗ-14 шаг 3: опциональный pairs — задачи из переданных пар (как у
+    // POST /api/schedules). Без pairs — прежнее поведение из матрицы.
+    let taskPairs;
+    if (pairs !== undefined) {
+      const structErr = getPairsStructureError(pairs);
+      if (structErr) return res.status(400).json({ error: structErr });
+      const projQ = opts.projectQueries || createProjectQueries(getDb());
+      const profQ = opts.profileQueries || createProfileQueries(getDb());
+      const refs = validatePairsRefs(projQ, profQ, pairs);
+      if (refs.error) return res.status(400).json({ error: refs.error });
+      taskPairs = refs.validated;
+    } else {
+      taskPairs = getMatrix().getEnabledPairs();
+      if (taskPairs.length === 0) {
+        return res.status(400).json({ error: 'No enabled entries in matrix' });
+      }
     }
 
     const now = new Date();
@@ -161,7 +175,7 @@ function createRunsRouter(opts = {}) {
     const runName = name || `Run ${dateStr}`;
     const run = getRuns().create({ name: runName, parallel_limit: parallel_limit ?? readDefault('default_run_parallel_limit', 2, 20) });
 
-    const ids = getRunTasks().batchInsert(run.id, enabledPairs.map(e => ({
+    const ids = getRunTasks().batchInsert(run.id, taskPairs.map(e => ({
       project_name: e.project_name,
       profile_id: e.profile_id,
     })));

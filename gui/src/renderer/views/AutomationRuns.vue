@@ -60,6 +60,12 @@
               {{ t('automation.duplicate') }}
             </a-button>
             <a-button
+              size="small"
+              @click.stop="handleEditTasks(run)"
+            >
+              {{ t('automation.edit') }}
+            </a-button>
+            <a-button
               v-if="run.status === 'pending'"
               size="small"
               type="primary"
@@ -194,6 +200,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { useTranslation } from 'i18next-vue';
 import { message } from 'ant-design-vue';
 import { ReloadOutlined } from '@ant-design/icons-vue';
@@ -203,6 +210,7 @@ import { shortTaskError } from '../utils/task-error.js';
 
 const { t } = useTranslation();
 const store = useAutomationStore();
+const router = useRouter();
 
 const expandedId = ref(null);
 const runTasks = ref({});
@@ -375,6 +383,10 @@ async function handleStart(run) {
   } catch (err) {
     message.error(err.message);
   }
+}
+
+function handleEditTasks(run) {
+  router.push({ path: '/automation/matrix', query: { editRun: run.id } });
 }
 
 async function handleCancel(run) {
