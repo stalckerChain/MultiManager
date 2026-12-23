@@ -1111,3 +1111,158 @@ describe('callback_query → управление прогонами и расп
     expect(createRunQueries(database).getById(run.id).status).toBe('running');
   });
 });
+
+describe('ТЗ-17 п.14: /update — git pull с подтверждением', () => {
+  const os = require('os');
+  let database;
+  let cp;
+  let originalExecFile;
+  let execCalls;
+  let execResult;
+
+  beforeEach(() => {
+    database = seedDb();
+    cp = require('child_process');
+    originalExecFile = cp.execFile;
+    execCalls = [];
+    execResult = { err: null, stdout: '', stderr: '' };
+    // telegram.js вызывает require('child_process').execFile в рантайме —
+    // паттерн подмены тем же, что launcher.launchRun в других тестах.
+    cp.execFile = (cmd, args, opts, cb) => {
+      execCalls.push({ cmd, args, opts });
+      setImmediate(() => cb(execResult.err, execResult.stdout, execResult.stderr));
+    };
+    telegram.start(database);
+  });
+
+  afterEach(() => {
+    cp.execFile = originalExecFile;
+  });
+
+  function setUpdatePath(p) {
+    createSystemConfigQueries(database).set('stAuto0_path', p);
+  }
+
+  async function requestUpdate() {
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/update' } }]);
+    await waitFor(() => sentMessages.some(
+      (m) => m.method === 'sendMessage' && m.payload.text.includes('Подтвердите обновление')
+    ));
+    return [...sentMessages].reverse().find(
+      (m) => m.method === 'sendMessage' && m.payload.text.includes('Подтвердите обновление')
+    );
+  }
+
+  function confirmUpdate(msg) {
+    queueUpdates([{
+      update_id: 2,
+      callback_query: {
+        id: 'cb-upd',
+        data: 'cupd',
+        message: { chat: { id: ALLOWED_CHAT }, message_id: msg.message_id, text: msg.payload.text },
+      },
+    }]);
+  }
+
+  it('/update отвечает подтверждением с кнопками cupd/cancelconfirm, git не трогается', async () => {
+    const msg = await requestUpdate();
+    const buttons = msg.payload.reply_markup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.text === '✅ Подтвердить' && b.callback_data === 'cupd')).toBe(true);
+    expect(buttons.some((b) => b.text === '❌ Отмена' && b.callback_data === 'cancelconfirm')).toBe(true);
+    expect(execCalls).toHaveLength(0);
+  });
+
+  it('cupd выполняет git pull --ff-only в stAuto0_path и присылает вывод', async () => {
+    setUpdatePath(os.tmpdir());
+    execResult = { err: null, stdout: 'Updating abc123..def456\nFast-forward\n', stderr: '' };
+    const msg = await requestUpdate();
+    confirmUpdate(msg);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('✅ Обновлено')));
+
+    expect(execCalls).toHaveLength(1);
+    expect(execCalls[0].cmd).toBe('git');
+    expect(execCalls[0].args).toEqual(['pull', '--ff-only']);
+    expect(execCalls[0].opts.cwd).toBe(os.tmpdir());
+    expect(execCalls[0].opts.timeout).toBe(120000);
+    const out = [...sentMessages].reverse().find((m) => m.method === 'sendMessage' && m.payload.text.includes('✅ Обновлено'));
+    expect(out.payload.text).toContain('Fast-forward');
+    // кнопки подтверждения сняты, текст сообщения не тронут
+    const markup = sentMessages.find((m) => m.method === 'editMessageReplyMarkup');
+    expect(markup.payload.message_id).toBe(msg.message_id);
+    expect(markup.payload.reply_markup.inline_keyboard).toHaveLength(0);
+    expect(sentMessages.some((m) => m.method === 'editMessageText')).toBe(false);
+  });
+
+  it('cupd: Already up to date → «✅ Уже актуально»', async () => {
+    setUpdatePath(os.tmpdir());
+    execResult = { err: null, stdout: 'Already up to date.\n', stderr: '' };
+    const msg = await requestUpdate();
+    confirmUpdate(msg);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Уже актуально')));
+
+    const out = [...sentMessages].reverse().find((m) => m.method === 'sendMessage');
+    expect(out.payload.text).toContain('✅ Уже актуально');
+  });
+
+  it('cupd: ошибка git (не ff-only) → «⚠️ git pull не удался» с выводом', async () => {
+    setUpdatePath(os.tmpdir());
+    const err = new Error('git failed');
+    err.code = 1;
+    execResult = { err, stdout: '', stderr: 'fatal: Not possible to fast-forward, aborting.' };
+    const msg = await requestUpdate();
+    confirmUpdate(msg);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('git pull не удался')));
+
+    const out = [...sentMessages].reverse().find((m) => m.method === 'sendMessage');
+    expect(out.payload.text).toContain('fatal: Not possible to fast-forward');
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('не удалось');
+  });
+
+  it('cupd: токен в remote URL вывода маскируется', async () => {
+    setUpdatePath(os.tmpdir());
+    execResult = {
+      err: null,
+      stdout: 'From https://supersecrettoken123@github.com/user/repo\n   abc..def  main -> main\n',
+      stderr: '',
+    };
+    const msg = await requestUpdate();
+    confirmUpdate(msg);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Обновлено')));
+
+    const out = [...sentMessages].reverse().find((m) => m.method === 'sendMessage');
+    expect(out.payload.text).toContain('https://[redacted]@github.com');
+    expect(out.payload.text).not.toContain('supersecrettoken123');
+  });
+
+  it('cupd: каталог stAuto0_path не существует → ошибка без вызова git', async () => {
+    setUpdatePath('C:\\nonexistent-stauto0-path-for-test');
+    const msg = await requestUpdate();
+    confirmUpdate(msg);
+    await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Каталог не найден')));
+
+    expect(execCalls).toHaveLength(0);
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('не удалось');
+  });
+
+  it('cancelconfirm на сообщении /update снимает кнопки (pendingConfirms)', async () => {
+    const msg = await requestUpdate();
+    queueUpdates([{
+      update_id: 3,
+      callback_query: {
+        id: 'cb-upd-cancel',
+        data: 'cancelconfirm',
+        message: { chat: { id: ALLOWED_CHAT }, message_id: msg.message_id, text: msg.payload.text },
+      },
+    }]);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
+
+    const markup = sentMessages.find((m) => m.method === 'editMessageReplyMarkup');
+    expect(markup.payload.message_id).toBe(msg.message_id);
+    expect(markup.payload.reply_markup.inline_keyboard).toHaveLength(0);
+    expect(execCalls).toHaveLength(0);
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Отменено');
+  });
+});

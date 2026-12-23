@@ -38,6 +38,7 @@ const HELP_TEXT = [
   '🤖 Команды MultiManager:',
   '/runs — статистика, последние прогоны и активные расписания с кнопками управления;',
   '/profiles — статусы профилей (запущено / остановлено);',
+  '/update — обновить код (git pull) с подтверждением;',
   '/help — эта справка;',
   '/start — краткое приветствие.',
   '',
@@ -112,8 +113,11 @@ function isAllowedChat(chatId, cfg) {
 }
 
 // Убирает bot-токеноподобные последовательности из любого исходящего текста.
+// Дополнительно маскирует креды в git-URL (`https://token@host`, п.14: вывод
+// git pull может содержать remote с токеном).
+const GIT_CRED_RE = /(https?:\/\/)[^@\s]+@/g;
 function redactSecrets(text) {
-  return String(text).replace(BOT_TOKEN_RE, '[redacted]');
+  return String(text).replace(BOT_TOKEN_RE, '[redacted]').replace(GIT_CRED_RE, '$1[redacted]@');
 }
 
 function truncate(text, limit) {
@@ -664,6 +668,43 @@ async function notify(event) {
   }
 }
 
+// П.14: git pull --ff-only в каталоге stAuto0_path (дефолт как в launcher).
+// Только --ff-only — рабочий код не ломаем (конфликт = отказ без изменений);
+// git берётся из PATH, таймаут 120 с. В stdout+stderr может быть remote с
+// токеном — редактируется через redactSecrets при отправке.
+function runGitPull() {
+  return new Promise((resolve) => {
+    const fs = require('fs');
+    const path = require('path');
+    const os = require('os');
+    const cwd = createSystemConfigQueries(db).get('stAuto0_path') || path.join(os.homedir(), 'AI', 'stAuto0');
+    if (!fs.existsSync(cwd)) {
+      resolve({ ok: false, text: `⚠️ Каталог не найден: ${cwd}` });
+      return;
+    }
+    require('child_process').execFile(
+      'git', ['pull', '--ff-only'],
+      { cwd, timeout: 120000, windowsHide: true, maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        const out = `${stdout || ''}${stderr || ''}`.trim();
+        if (err) {
+          if (err.killed || err.code === 'ETIMEDOUT') {
+            resolve({ ok: false, text: '⚠️ git pull: таймаут (120 с)' });
+          } else {
+            resolve({ ok: false, text: `⚠️ git pull не удался:\n${truncate(out || err.message, 800)}` });
+          }
+          return;
+        }
+        if (/Already up to date/i.test(out)) {
+          resolve({ ok: true, text: '✅ Уже актуально' });
+          return;
+        }
+        resolve({ ok: true, text: `✅ Обновлено:\n${truncate(out || 'ok', 800)}` });
+      }
+    );
+  });
+}
+
 async function handleMessage(message, cfg) {
   const chatId = String(message.chat?.id ?? '');
   if (!isAllowedChat(chatId, cfg)) {
@@ -682,6 +723,15 @@ async function handleMessage(message, cfg) {
     await sendMessage(cfg, chatId, buildProfilesText());
   } else if (text === '/help' || text.startsWith('/help')) {
     await sendMessage(cfg, chatId, HELP_TEXT);
+  } else if (text === '/update' || text.startsWith('/update')) {
+    // П.14: подтверждение по паттерну trig → ctrig; выполнение — по cupd.
+    const sent = await sendMessage(cfg, chatId, '☝️ Подтвердите обновление (git pull)', {
+      reply_markup: { inline_keyboard: [[
+        { text: '✅ Подтвердить', callback_data: 'cupd' },
+        { text: '❌ Отмена', callback_data: 'cancelconfirm' },
+      ]] },
+    });
+    if (sent?.message_id) pendingConfirms.set(chatId, { messageId: sent.message_id });
   }
 }
 
@@ -698,7 +748,7 @@ const data = String(cq.data || '');
   const matrixMatch = /^mx:([^:\s]+):(\d+):(\d+)$/.exec(data);
   const cellMatch = /^mxcell:([^:\s]+):(\d+):(\d+)$/.exec(data);
   const accMatch = /^mxacc:([^:\s]+):(\d+)$/.exec(data);
-  if (!missedMatch && !actionMatch && !confirmMatch && !matrixMatch && !cellMatch && !accMatch && data !== 'cancelconfirm' && data !== 'menuback' && data !== 'noop') return;
+  if (!missedMatch && !actionMatch && !confirmMatch && !matrixMatch && !cellMatch && !accMatch && data !== 'cancelconfirm' && data !== 'menuback' && data !== 'noop' && data !== 'cupd') return;
   const action = missedMatch ? missedMatch[1]
     : actionMatch ? actionMatch[1]
     : confirmMatch ? confirmMatch[1]
@@ -864,6 +914,16 @@ const data = String(cq.data || '');
           }
         }
       }
+    } else if (action === 'cupd') {
+      // П.14: подтверждение /update — выполняем git pull --ff-only в
+      // stAuto0_path. Кнопки снимаются сразу, полный вывод уходит новым
+      // сообщением (redactSecrets маскирует креды remote).
+      const pending = pendingConfirms.get(chatId);
+      if (pending && pending.messageId === messageId) pendingConfirms.delete(chatId);
+      editKeyboard = [];
+      const outcome = await runGitPull();
+      followUpText = outcome.text;
+      resultText = outcome.ok ? '✅ Обновление выполнено' : '⚠️ Обновление не удалось';
     } else if (action === 'dup' || action === 'retry') {
       const mode = action === 'dup' ? 'duplicate' : 'retry';
       const result = require('../api/runs').cloneRun(targetId, mode, { db });
