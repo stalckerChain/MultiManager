@@ -2069,6 +2069,21 @@ Create a new run from currently enabled matrix entries (`is_enabled=1`).
 }
 ```
 
+Optional `pairs` parameter — an explicit list of "profile × project" pairs: when provided,
+the matrix is not read and tasks are created strictly from the list (used when editing a
+run through the matrix). The structure is validated: duplicates or unknown references → 400.
+
+**Example with `pairs`:**
+```json
+{
+  "name": "Daily run 2026-07-13",
+  "parallel_limit": 3,
+  "pairs": [
+    { "profile_id": "uuid", "project_name": "example_project" }
+  ]
+}
+```
+
 **Response (201):**
 ```json
 {
@@ -2078,7 +2093,8 @@ Create a new run from currently enabled matrix entries (`is_enabled=1`).
 }
 ```
 
-**Response (400):** `{ "error": "No enabled entries in matrix" }`
+**Response (400):** `{ "error": "No enabled entries in matrix" }` — without `pairs` and
+without enabled matrix cells; `pairs` validation failure — `{ "error": "..." }`.
 
 ### GET /api/runs/:id
 
@@ -2111,6 +2127,43 @@ Get run with all run_tasks.
   ]
 }
 ```
+
+**Response (404):** `{ "error": "Run not found" }`
+
+---
+
+### GET /api/runs/:id/export
+
+Run report export as a single text file (`text/plain; charset=utf-8`).
+The response contains a header (name, status, dates, counters), a task table
+(profile, project, status, attempts, error text) and the contents of all run logs with
+separators `=== <profile> (ID <number>) ===`; a missing file is marked with
+`[log missing]`. Log paths are only read inside the run logs directory
+(path traversal protection).
+
+**Response (200):** `text/plain` — summary, `=== TASKS ===`, then log blocks.
+
+**Response (404):** `{ "error": "Run not found" }`
+
+---
+
+### GET /api/runs/:runId/tasks/:taskId/log
+
+Task log text for the error modal (when `error_message` is empty). The log path is taken
+from `run_tasks.log_file_path` and validated inside the run logs directory.
+
+**Response (200):**
+```json
+{ "missing": false, "content": "…log text…" }
+```
+No log (no path or file): `{ "missing": true, "content": "" }`.
+
+**Response (400):** `{ "error": "Invalid log path" }` — path outside the run logs directory.
+
+**Response (404):** `{ "error": "Run not found" }` / `{ "error": "Task not found" }` — no run
+or the task does not belong to this run.
+
+---
 
 ### POST /api/runs/:id/start
 

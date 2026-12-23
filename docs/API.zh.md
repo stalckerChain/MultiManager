@@ -1971,6 +1971,20 @@ Telegram 设置更改无需重启 Core 即生效。
 }
 ```
 
+可选参数 `pairs` — 显式的「账号 × 项目」配对列表：传入时不再读取矩阵，任务严格按列表创建
+（用于通过矩阵编辑运行）。结构会校验：重复或未知引用 → 400。
+
+**带 `pairs` 的示例：**
+```json
+{
+  "name": "Daily run 2026-07-13",
+  "parallel_limit": 3,
+  "pairs": [
+    { "profile_id": "uuid", "project_name": "example_project" }
+  ]
+}
+```
+
 **响应 (201)：**
 ```json
 {
@@ -1980,7 +1994,8 @@ Telegram 设置更改无需重启 Core 即生效。
 }
 ```
 
-**响应 (400)：** `{ "error": "No enabled entries in matrix" }`
+**响应 (400)：** `{ "error": "No enabled entries in matrix" }` — 未传 `pairs` 且矩阵中没有
+启用的单元格；`pairs` 校验失败 — `{ "error": "..." }`。
 
 ### GET /api/runs/:id
 
@@ -2013,6 +2028,41 @@ Telegram 设置更改无需重启 Core 即生效。
   ]
 }
 ```
+
+**响应 (404)：** `{ "error": "Run not found" }`
+
+---
+
+### GET /api/runs/:id/export
+
+以单个文本文件（`text/plain; charset=utf-8`）导出运行报告。
+响应包含：头部（名称、状态、日期、计数）、任务表（账号、项目、状态、尝试次数、错误文本）
+以及该运行全部日志的内容，分隔符为 `=== <账号> (ID <编号>) ===`；缺失的文件标记为
+`[日志不存在]`。日志路径仅在运行日志目录内读取（防 path traversal）。
+
+**响应 (200)：** `text/plain` — 汇总、`=== TASKS ===`，随后是各日志块。
+
+**响应 (404)：** `{ "error": "Run not found" }`
+
+---
+
+### GET /api/runs/:runId/tasks/:taskId/log
+
+用于错误弹窗的任务日志文本（当 `error_message` 为空时）。日志路径取自
+`run_tasks.log_file_path`，并在运行日志目录内校验。
+
+**响应 (200)：**
+```json
+{ "missing": false, "content": "…日志文本…" }
+```
+日志不存在（无路径或无文件）：`{ "missing": true, "content": "" }`。
+
+**响应 (400)：** `{ "error": "Invalid log path" }` — 路径在运行日志目录之外。
+
+**响应 (404)：** `{ "error": "Run not found" }` / `{ "error": "Task not found" }` — 运行不存在，
+或任务不属于该运行。
+
+---
 
 ### POST /api/runs/:id/start
 

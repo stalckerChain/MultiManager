@@ -291,10 +291,13 @@ The Settings page is split into tabs: **General** (server/token, theme, language
 
 Interface scale 50–200%: hotkeys **Ctrl+=** (zoom in), **Ctrl−** (zoom out), **Ctrl+0** (reset) and a slider in General. The value persists across launches. Fonts, icons and grids of the whole MultiManager window scale together; browser profiles are not affected.
 
+**Ctrl+F search** works on any GUI page: the search bar highlights matches, shows a counter and lets you move between them with Enter/Shift+Enter (Esc closes it). Browser profile windows are not affected.
+
 ## Storage Paths, Runs UX and Window Sync (v1.9.0)
 
 - **CloakBrowser path** — Settings → Browser → "CloakBrowser (chrome.exe)": an explicit path to the browser executable; the "Default" button restores auto-detection in `~/.cloakbrowser`. If the configured file is missing, profile launch fails with a clear error (no silent fallback). The built-in GUI installer (first-run dialog or Settings → Browser → "Install / Update CloakBrowser") works **without system Node.js/npm**; the Browser tab also shows diagnostics (CloakBrowser, CLI, Node.js, npm).
-- **Run errors** — hovering a red cell shows a short error message; clicking opens a modal with the full error text, task metadata and an "Open log" button (both Runs and History grids).
+- **Run errors** — hovering a red cell shows a short error message; clicking opens a modal with the full error text, task metadata and an "Open log" button (both Runs and History grids). The modal is resizable and has a "Copy" button; when `error_message` is empty the text is pulled from the task log.
+- **Run row actions** — the account-group row on the Runs page has a "Start" button that launches the profile right from the run (no jump to the Profiles page; an already-running profile shows a warning). The "Report" button in the run row saves a single `.txt`: run summary, task table and all run logs with `=== <profile> (ID <n>) ===` separators (missing logs are marked). The Edit button between Duplicate and Start opens the matrix pre-filled with the run's tasks; on the Scheduler page "Edit tasks" does the same for the schedule.
 - **Bulk profile start** — selected profiles start in parallel; the concurrency limit is configured in Settings → Automation (1–10, default 3). One profile's failure does not stop the others. Automation runs additionally support a random start delay (Settings → Automation, min–max seconds, 0/0 = off): a global pacer keeps N1..N2 seconds between any two profile starts so profiles never start simultaneously.
 - **Window arrangement** — Grid/Cascade/Focus use WinAPI directly on Windows (milliseconds instead of a per-window PowerShell spawn); the PowerShell path remains as a fallback.
 - **Sync button** — clicking Sync starts synchronization immediately with the top-left window as master; hovering opens the master picker. Slaves connect in parallel and window focusing is batched.
