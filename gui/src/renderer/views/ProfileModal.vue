@@ -320,6 +320,11 @@ function handleOk() {
     return;
   }
   const payload = { ...form };
+  // allow-clear в a-select ставит undefined: JSON выбрасывает такое поле и
+  // бэкенд сохраняет старый прокси (ТЗ-16 п.5). null — явное «без прокси».
+  if (payload.proxy_id === undefined) {
+    payload.proxy_id = null;
+  }
   if (!fingerprintGenerated.value) {
     delete payload.fingerprint_seed;
     delete payload.user_agent;
