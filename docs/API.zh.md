@@ -499,13 +499,17 @@ Authorization: Bearer <token>
 ```json
 {
   "mode": "used",
-  "id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77"
+  "id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77",
+  "profile_ids": ["0b6f7a1c-1f2e-4a3b-9c4d-5e6f7a8b9c0d"],
+  "only_without_proxy": true
 }
 ```
 
 **参数：**
 - `mode` — `used`（至少分配给一个配置文件的唯一代理）或 `all`（表中的所有代理，与 `is_active` 无关）；
-- `id` — 可选的操作 UUID。使用相同 `id` 重复 POST 返回 `202` 及当前操作（幂等）。不带 `id` 时自动生成标识符。
+- `id` — 可选的操作 UUID。使用相同 `id` 重复 POST 返回 `202` 及当前操作（幂等）。不带 `id` 时自动生成标识符；
+- `profile_ids` — 可选的配置文件 UUID 列表（1..500）：分配的目标组。不带该字段时为全部配置文件。不存在的 ID 被忽略；
+- `only_without_proxy` — 可选的 `true`：目标组仅包含没有代理的配置文件。与 `profile_ids` 组合（取交集）。不带该字段时没有过滤器。
 
 检查在宽度为 `proxy_check_parallel` 的工作池中执行（`system_config`，1..10，默认 5；
 在 Settings → Automation 中配置）。候选来源在启动时快照。每个进程只允许**一个**活动的
@@ -524,6 +528,8 @@ preview 操作：已有活动操作时重复 POST 返回 `409 ALREADY_RUNNING`�
   "working_count": 0,
   "failed_count": 0,
   "profiles_count": 10,
+  "profile_ids": null,
+  "only_without_proxy": false,
   "working_proxy_ids": [],
   "time_budget_ms": 68000,
   "truncated": false,
@@ -537,7 +543,8 @@ preview 操作：已有活动操作时重复 POST 返回 `409 ALREADY_RUNNING`�
 - `status` — `running` | `completed` | `failed` | `stopped`；
 - `stage` — `queued` | `checking` | `stop_requested` | `completed` | `stopped` | `failed`；
 - `checked_count` — 已检查的代理数量；`working_count` / `failed_count` — 可用和不可用（`checked = working + failed`）；
-- `profiles_count` — 配置文件总数（目标组）；
+- `profiles_count` — 目标分配组中的配置文件数（全部配置文件或按 `profile_ids`/`only_without_proxy` 的选择）；
+- `profile_ids` — 请求中的选择（未设置时为 `null`），`only_without_proxy` — 过滤器标志（未设置时为 `false`）：客户端据此验证操作属于自己的选择；
 - `working_proxy_ids` — 可用代理的数字 ID（过程中增量返回，最终返回完整列表）；
 - `time_budget_ms` — 操作的总预算：`ceil(N × 10000 / parallel) + 60000`，其中 N 为快照候选数；
 - `truncated` — 预算耗尽且结果为部分时为 `true`（状态仍为 `completed`）；
@@ -597,20 +604,25 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 
 ### POST /api/proxies/distribute
 
-将可用代理确认分配到所有配置文件。不进行网络重检。仅在一个 SQLite 事务中更新
+将可用代理确认分配到配置文件的目标组（全部配置文件或按 `profile_ids`/`only_without_proxy`
+的选择）。不进行网络重检。仅在一个 SQLite 事务中更新
 `profiles.proxy_id`。不返回代理的用户名/密码。
 
 **请求体：**
 ```json
 {
   "mode": "used",
-  "working_proxy_ids": [1, 2, 3, 4]
+  "working_proxy_ids": [1, 2, 3, 4],
+  "profile_ids": ["0b6f7a1c-1f2e-4a3b-9c4d-5e6f7a8b9c0d"],
+  "only_without_proxy": true
 }
 ```
 
 **参数：**
 - `mode` — 与 preview 相同的模式；
-- `working_proxy_ids` — preview 响应中的可用代理 ID。
+- `working_proxy_ids` — preview 响应中的可用代理 ID；
+- `profile_ids` — 可选的配置文件 UUID 列表（1..500）：只影响这些账户。不带该字段时为全部配置文件。不存在的 ID 被忽略；
+- `only_without_proxy` — 可选的 `true`：只影响没有代理的配置文件（已有代理的配置文件不会被覆盖）。与 `profile_ids` 组合。
 
 后端会重新验证所有传递的 ID 是否属于所选模式的有效来源；不匹配时操作被拒绝且不
 做任何更改。
@@ -629,7 +641,10 @@ preview 中有意跳过时区查询：更新 `is_active` 和 `last_ip`，`locati
 
 **响应 (400)：**
 - `working_proxy_ids` 包含所选模式有效来源之外的代理；
-- `working_proxy_ids` 为空 — “没有可用代理可分配”；分配不变。
+- `working_proxy_ids` 为空 — “没有可用代理可分配”；分配不变；
+- 设置了过滤器（`profile_ids` 和/或 `only_without_proxy`）但没有配置文件匹配 —
+  “没有符合所选过滤器的账户”；分配不变。未设置过滤器时空的配置文件组不算错误
+  （`assigned_profiles: 0`）。
 
 ---
 

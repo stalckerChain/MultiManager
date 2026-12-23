@@ -90,7 +90,9 @@
 3. `ToDo.md`: ТЗ-16 → «В РАБОТЕ (см. TASK.md)»; ТЗ-14 → «ВЫПОЛНЕНО (v1.12.0)».
 
 ### Критерии приёмки
-- [ ] Документация синхронна ru/en/zh.
+- [x] Документация синхронна ru/en/zh (CHANGELOG Unreleased, API.md ×3 — `profile_ids`/
+      `only_without_proxy` в preview и distribute, ToDo.md: ТЗ-14 → v1.12.0,
+      ТЗ-16 → выполнено).
 
 ---
 

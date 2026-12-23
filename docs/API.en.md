@@ -511,7 +511,9 @@ not returned.
 ```json
 {
   "mode": "used",
-  "id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77"
+  "id": "3f8c1e2a-9d4b-4c7e-8a1f-2b6d0e5c9a77",
+  "profile_ids": ["0b6f7a1c-1f2e-4a3b-9c4d-5e6f7a8b9c0d"],
+  "only_without_proxy": true
 }
 ```
 
@@ -519,7 +521,12 @@ not returned.
 - `mode` — `used` (unique proxies assigned to at least one profile) or `all` (all
   proxies from the table, regardless of `is_active`);
 - `id` — optional operation UUID. A repeated POST with the same `id` returns `202`
-  with the current operation (idempotent). Without `id` an identifier is generated.
+  with the current operation (idempotent). Without `id` an identifier is generated;
+- `profile_ids` — optional list of profile UUIDs (1..500): the target group of the
+  distribution. Without the field — all profiles. Non-existent IDs are ignored;
+- `only_without_proxy` — optional `true`: only profiles without a proxy are in the
+  target group. Combines with `profile_ids` (intersection). Without the field there
+  is no filter.
 
 Checks run in a worker pool of width `proxy_check_parallel` (`system_config`, 1..10,
 default 5; configurable in Settings → Automation). The candidate source is snapshotted
@@ -540,6 +547,8 @@ still finish in-flight checks (up to 10 s) — a new POST in that window also re
   "working_count": 0,
   "failed_count": 0,
   "profiles_count": 10,
+  "profile_ids": null,
+  "only_without_proxy": false,
   "working_proxy_ids": [],
   "time_budget_ms": 68000,
   "truncated": false,
@@ -554,7 +563,11 @@ still finish in-flight checks (up to 10 s) — a new POST in that window also re
 - `stage` — `queued` | `checking` | `stop_requested` | `completed` | `stopped` | `failed`;
 - `checked_count` — number of checked proxies; `working_count` / `failed_count` —
   working and failed (`checked = working + failed`);
-- `profiles_count` — total number of profiles (target group);
+- `profiles_count` — number of profiles in the target distribution group (all
+  profiles or the `profile_ids`/`only_without_proxy` selection);
+- `profile_ids` — the selection from the request (`null` if not set),
+  `only_without_proxy` — the filter flag (`false` if not set): the client uses them
+  to verify the operation belongs to its selection;
 - `working_proxy_ids` — numeric IDs of working proxies (returned incrementally and in
   the final result);
 - `time_budget_ms` — total operation budget: `ceil(N × 10000 / parallel) + 60000`,
@@ -623,7 +636,8 @@ with `POST /distribute`.
 
 ### POST /api/proxies/distribute
 
-Confirmed distribution of working proxies across all profiles. Does not re-check the
+Confirmed distribution of working proxies across the target group of profiles (all
+profiles or the `profile_ids`/`only_without_proxy` selection). Does not re-check the
 network. Updates only `profiles.proxy_id` in a single SQLite transaction. Does not return
 proxy username/password.
 
@@ -631,13 +645,19 @@ proxy username/password.
 ```json
 {
   "mode": "used",
-  "working_proxy_ids": [1, 2, 3, 4]
+  "working_proxy_ids": [1, 2, 3, 4],
+  "profile_ids": ["0b6f7a1c-1f2e-4a3b-9c4d-5e6f7a8b9c0d"],
+  "only_without_proxy": true
 }
 ```
 
 **Parameters:**
 - `mode` — the same mode as in preview;
-- `working_proxy_ids` — working proxy IDs from the preview response.
+- `working_proxy_ids` — working proxy IDs from the preview response;
+- `profile_ids` — optional list of profile UUIDs (1..500): only these accounts are
+  touched. Without the field — all profiles. Non-existent IDs are ignored;
+- `only_without_proxy` — optional `true`: only profiles without a proxy are touched
+  (profiles with a proxy are not overwritten). Combines with `profile_ids`.
 
 The backend re-validates that all passed IDs belong to the valid source of the selected
 mode; on mismatch the operation is rejected without changes.
@@ -657,7 +677,10 @@ proxy is not repeated.
 
 **Response (400):**
 - `working_proxy_ids` contains proxies outside the valid source for the selected mode;
-- `working_proxy_ids` is empty — «No working proxies to distribute»; assignments are not changed.
+- `working_proxy_ids` is empty — «No working proxies to distribute»; assignments are not changed;
+- a filter is set (`profile_ids` and/or `only_without_proxy`) but no profile matches it —
+  «No accounts match the selected filter»; assignments are not changed. Without filters
+  an empty profile group is not an error (`assigned_profiles: 0`).
 
 ---
 
