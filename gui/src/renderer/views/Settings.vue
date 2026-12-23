@@ -247,17 +247,67 @@
           <div v-if="browserInstallError" class="text-red-400 text-xs mt-2">{{ browserInstallError }}</div>
         </a-card>
       </a-tab-pane>
+
+      <!-- Датасеты: переключаемая папка данных (ТЗ-18) -->
+      <a-tab-pane key="data" :tab="t('settings.tabs.data')">
+        <a-alert
+          v-if="datasetsInfo && datasetsInfo.missingPath"
+          type="warning" show-icon class="mb-4 max-w-2xl"
+          :message="t('settings.data.missingTitle')"
+          :description="t('settings.data.missingDesc', { path: datasetsInfo.missingPath })"
+        />
+        <a-card :title="t('settings.data.title')" class="mb-4 max-w-2xl">
+          <div class="text-xs opacity-60 mb-3">{{ t('settings.data.help') }}</div>
+          <div class="flex flex-col gap-3">
+            <div
+              v-for="row in datasetRows" :key="row.id"
+              class="flex items-center gap-3 border rounded px-3 py-2"
+              :class="row.id === activeDatasetId ? 'border-blue-500' : 'border-gray-700'"
+            >
+              <a-radio :checked="row.id === activeDatasetId" @click="requestDatasetSwitch(row)" />
+              <div class="flex-1 min-w-0">
+                <div class="font-medium truncate">
+                  {{ row.name }}
+                  <a-tag v-if="row.id === activeDatasetId" color="blue">{{ t('settings.data.active') }}</a-tag>
+                </div>
+                <div class="text-xs opacity-60 font-mono truncate">{{ row.path }}</div>
+              </div>
+              <div v-if="row.id !== 'default'" class="flex gap-1">
+                <a-button size="small" type="text" @click="startRenameDataset(row)">
+                  <EditOutlined />
+                </a-button>
+                <a-button size="small" type="text" danger @click="removeDataset(row)">
+                  <DeleteOutlined />
+                </a-button>
+              </div>
+            </div>
+          </div>
+          <div class="flex gap-2 mt-4">
+            <a-button @click="addDataset">{{ t('settings.data.add') }}</a-button>
+            <a-button @click="createDataset">{{ t('settings.data.create') }}</a-button>
+          </div>
+        </a-card>
+      </a-tab-pane>
     </a-tabs>
 
     <a-modal v-model:open="deleteProjectOpen" :title="t('settings.deleteProjectConfirmTitle')"
       :message="t('confirmDelete.warning')" :loading="deleteProjectLoading"
       @confirm="handleConfirmDeleteProject" />
+
+    <a-modal v-model:open="renameOpen" :title="t('settings.data.rename')" @ok="confirmRenameDataset">
+      <a-input
+        v-model:value="renameName" :maxlength="100"
+        :placeholder="t('settings.data.renamePlaceholder')"
+        @pressEnter="confirmRenameDataset"
+      />
+    </a-modal>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
-import { EyeOutlined, EyeInvisibleOutlined, FolderOpenOutlined, DeleteOutlined } from '@ant-design/icons-vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { useRoute } from 'vue-router';
+import { EyeOutlined, EyeInvisibleOutlined, FolderOpenOutlined, DeleteOutlined, EditOutlined } from '@ant-design/icons-vue';
 import { useTranslation } from 'i18next-vue';
 import { useAppStore } from '../stores/app.js';
 import { useAutomationStore } from '../stores/automation.js';
@@ -272,8 +322,10 @@ import { zoomToPercent, percentToZoom } from '../utils/zoom.js';
 
 const { t } = useTranslation();
 const appStore = useAppStore();
+const route = useRoute();
 
-const activeTab = ref('general');
+const SETTINGS_TABS = ['general', 'automation', 'storage', 'browser', 'data'];
+const activeTab = ref(SETTINGS_TABS.includes(route.query.tab) ? route.query.tab : 'general');
 const statsOpen = ref(false);
 const cleanOpen = ref(false);
 const orphansOpen = ref(false);
@@ -571,6 +623,121 @@ async function fetchProjectList() {
   }
 }
 
+// ─── Датасеты: переключаемая папка данных (ТЗ-18) ───────────────────────────
+// Реестр и переключение — в main-процессе (IPC datasets:*), здесь только UI:
+// список, выбор с подтверждением (guard → select → reload рендера).
+
+const datasetsInfo = ref(null);
+const renameOpen = ref(false);
+const renameName = ref('');
+let renameTargetId = null;
+
+const activeDatasetId = computed(() => (datasetsInfo.value ? datasetsInfo.value.active : 'default'));
+
+const datasetRows = computed(() => {
+  const info = datasetsInfo.value;
+  const rows = [{ id: 'default', name: t('settings.data.defaultName'), path: info ? info.home : '' }];
+  if (info) {
+    rows.push(...info.datasets.map((d) => ({ id: d.id, name: d.name, path: d.path })));
+  }
+  return rows;
+});
+
+async function fetchDatasetsInfo() {
+  if (!window.electronAPI?.datasetsInfo) return;
+  try {
+    datasetsInfo.value = await window.electronAPI.datasetsInfo();
+  } catch { /* info — best effort */ }
+}
+
+function applyDatasetResult(res, successKey) {
+  if (!res || res.canceled) return;
+  if (!res.ok) {
+    message.error(res.error || t('common.error'));
+    return;
+  }
+  datasetsInfo.value = res.info;
+  message.success(t(successKey));
+}
+
+async function addDataset() {
+  if (!window.electronAPI?.datasetsAdd) return;
+  applyDatasetResult(await window.electronAPI.datasetsAdd(), 'settings.data.added');
+}
+
+async function createDataset() {
+  if (!window.electronAPI?.datasetsCreate) return;
+  applyDatasetResult(await window.electronAPI.datasetsCreate(), 'settings.data.added');
+}
+
+async function requestDatasetSwitch(row) {
+  const info = datasetsInfo.value;
+  if (!info || row.id === info.active) return;
+  Modal.confirm({
+    title: t('settings.data.switchTitle'),
+    content: t('settings.data.switchWarning', { name: row.name }),
+    okText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    onOk: async () => {
+      // Guard Core: без запущенных профилей/ранов (иначе 409 с причиной).
+      try {
+        await client.get('/api/settings/dataset/switchable');
+      } catch (err) {
+        message.error(err.message || t('common.error'));
+        return;
+      }
+      try {
+        const res = await window.electronAPI.datasetsSelect(row.id);
+        if (!res || !res.ok) {
+          message.error((res && res.error) || t('common.error'));
+          return;
+        }
+        // Новый Core на другом датасете: полная перезагрузка рендера
+        // (новые port/token/данные).
+        window.location.reload();
+      } catch (err) {
+        message.error(err.message || t('common.error'));
+      }
+    },
+  });
+}
+
+function startRenameDataset(row) {
+  renameTargetId = row.id;
+  renameName.value = row.name;
+  renameOpen.value = true;
+}
+
+async function confirmRenameDataset() {
+  if (!renameTargetId || !window.electronAPI?.datasetsRename) return;
+  const res = await window.electronAPI.datasetsRename(renameTargetId, renameName.value);
+  renameOpen.value = false;
+  if (!res || !res.ok) {
+    message.error((res && res.error) || t('common.error'));
+    return;
+  }
+  datasetsInfo.value = res.info;
+  message.success(t('settings.data.renamed'));
+}
+
+function removeDataset(row) {
+  Modal.confirm({
+    title: t('settings.data.removeTitle'),
+    content: t('settings.data.removeWarning', { name: row.name }),
+    okText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    onOk: async () => {
+      const res = await window.electronAPI.datasetsRemove(row.id);
+      if (!res || !res.ok) {
+        message.error((res && res.error) || t('common.error'));
+        return;
+      }
+      datasetsInfo.value = res.info;
+      message.success(t('settings.data.removed'));
+    },
+  });
+}
+
 async function toggleProjectActive(proj) {
   try {
     const autoStore = useAutomationStore();
@@ -612,6 +779,7 @@ onMounted(() => {
   fetchProjectList();
   initZoom();
   loadDiagnostics();
+  fetchDatasetsInfo();
 });
 
 onUnmounted(() => {

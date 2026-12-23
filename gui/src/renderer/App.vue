@@ -33,9 +33,10 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { theme } from 'ant-design-vue';
 import { useTranslation } from 'i18next-vue';
-import { message } from 'ant-design-vue';
+import { message, Modal } from 'ant-design-vue';
 import Layout from './components/Layout.vue';
 import BrowserDownload from './components/BrowserDownload.vue';
 import FindBar from './components/FindBar.vue';
@@ -47,6 +48,7 @@ import { formatLocalDateTime } from './utils/dateTime.js';
 const { t } = useTranslation();
 const appStore = useAppStore();
 const store = useAutomationStore();
+const router = useRouter();
 const { initTheme } = useTheme();
 
 const antTheme = computed(() => ({
@@ -85,8 +87,27 @@ watch(() => store.missedRuns.length, (len) => {
   if (len > 0 && !showMissed.value) showMissed.value = true;
 });
 
+// ТЗ-18: папка активного датасета пропала → ядро стартовало на данных по
+// умолчанию; сообщаем один раз за сессию и даём перейти в настройки.
+function warnMissingDataset() {
+  if (!window.electronAPI?.datasetsInfo) return;
+  window.electronAPI.datasetsInfo()
+    .then((info) => {
+      if (!info || !info.missingPath) return;
+      Modal.confirm({
+        title: t('settings.data.missingTitle'),
+        content: t('settings.data.missingGlobal', { path: info.missingPath }),
+        okText: t('settings.data.goSettings'),
+        cancelText: t('common.cancel'),
+        onOk: () => router.push({ path: '/settings', query: { tab: 'data' } }),
+      });
+    })
+    .catch(() => {});
+}
+
 onMounted(async () => {
   initTheme();
+  warnMissingDataset();
   try {
     await store.fetchMissed();
     if (store.missedRuns.length > 0) showMissed.value = true;
