@@ -1,12 +1,14 @@
 const express = require('express');
 const { spawn } = require('child_process');
 const path = require('path');
+const fs = require('fs');
 const os = require('os');
 const { getDatabase } = require('../db');
 const { createRunQueries, createRunTaskQueries, createMatrixQueries, createSystemConfigQueries, createProfileQueries, createProjectQueries, readIntConfig } = require('../db/queries');
 const { RunExecutor } = require('../executor');
 const { stopProfile } = require('./browser');
 const { getPairsStructureError, validatePairsRefs } = require('./schedules');
+const { getRunLogsDir, sanitizeLogName } = require('../logger');
 const { validate, runCreateSchema } = require('./validate');
 const { logger } = require('../logger');
 // keep signature for logging redaction test: (taskId, status, exitCode, logPath, attempts, errorMessage)
@@ -190,6 +192,125 @@ function createRunsRouter(opts = {}) {
     }
     const tasks = getRunTasks().getByRunId(req.params.id);
     res.json({ ...run, tasks });
+  });
+
+  // --- ТЗ-14 шаг 4: экспорт отчёта и лог задачи --------------------------
+
+  // Каталог логов ранса, путь резолвится только внутри него.
+  function resolveRunLogDir(runId) {
+    return path.resolve(getRunLogsDir(), sanitizeLogName(runId, 'run'));
+  }
+
+  function isInsideRunDir(runDir, filePath) {
+    const resolved = path.resolve(filePath);
+    return resolved === runDir || resolved.startsWith(runDir + path.sep);
+  }
+
+  function readLogSafe(runDir, filePath) {
+    try {
+      const resolved = path.resolve(filePath);
+      if (!isInsideRunDir(runDir, resolved)) return null;
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
+      return fs.readFileSync(resolved, 'utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  // GET /api/runs/:id/export — один text/plain .txt: сводка, таблица задач,
+  // содержимое всех логов ранса с разделителями.
+  router.get('/:id/export', (req, res) => {
+    const run = getRuns().getById(req.params.id);
+    if (!run) {
+      return res.status(404).json({ error: 'Run not found' });
+    }
+    const tasks = getRunTasks().getByRunId(run.id);
+    const lines = [];
+
+    // Шапка: имя, статус, даты, счётчики
+    lines.push('=== MULTI MANAGER - RUN REPORT ===');
+    lines.push(`Name:      ${run.name}`);
+    lines.push(`Status:    ${run.status}`);
+    lines.push(`Created:   ${run.created_at || '-'}`);
+    lines.push(`Started:   ${run.started_at || '-'}`);
+    lines.push(`Completed: ${run.completed_at || '-'}`);
+    lines.push(`Progress:  ${run.completed_tasks ?? 0}/${run.total_tasks ?? 0} (success: ${run.success_tasks ?? 0}, failed: ${run.failed_tasks ?? 0})`);
+    if (run.parallel_limit != null) lines.push(`Parallel:  ${run.parallel_limit}`);
+    lines.push('');
+
+    // Таблица задач
+    lines.push('=== TASKS ===');
+    const pad = (v, n) => String(v == null ? '-' : v).slice(0, n).padEnd(n);
+    lines.push(`${pad('PROFILE', 30)} ${pad('ID', 16)} ${pad('PROJECT', 24)} ${pad('STATUS', 10)} ${pad('ATTEMPTS', 9)} ERROR`);
+    for (const t of tasks) {
+      const err = (t.error_message || '').replace(/\r?\n/g, ' ').trim();
+      lines.push(`${pad(t.profile_name || t.profile_id, 30)} ${pad(t.profile_id, 16)} ${pad(t.project_name, 24)} ${pad(t.status, 10)} ${pad(t.attempts, 9)} ${err}`);
+    }
+    lines.push('');
+
+    // Логи: содержимое всех файлов logs/runs/<run_id>/*.log с разделителями
+    const runDir = resolveRunLogDir(run.id);
+    const seenFiles = new Set();
+    const seenProfiles = new Set();
+    for (const t of tasks) {
+      if (seenProfiles.has(t.profile_id)) continue;
+      seenProfiles.add(t.profile_id);
+      const label = `${t.profile_name || t.profile_id} (ID ${t.profile_number ?? t.profile_id})`;
+      lines.push('');
+      lines.push(`=== ${label} ===`);
+      const content = t.log_file_path ? readLogSafe(runDir, t.log_file_path) : null;
+      if (content == null) {
+        lines.push('[лог отсутствует]');
+      } else {
+        if (t.log_file_path) seenFiles.add(path.resolve(t.log_file_path));
+        lines.push(content.replace(/\s+$/, ''));
+      }
+    }
+
+    // Файлы в каталоге, не привязанные к задачам — тоже попадают в отчёт
+    try {
+      const extra = fs.existsSync(runDir)
+        ? fs.readdirSync(runDir).filter(f => f.endsWith('.log')).sort()
+        : [];
+      for (const name of extra) {
+        const full = path.resolve(runDir, name);
+        if (seenFiles.has(full)) continue;
+        lines.push('');
+        lines.push(`=== ${name.replace(/\.log$/, '')} ===`);
+        lines.push(readLogSafe(runDir, full) || '[лог отсутствует]');
+      }
+    } catch { /* каталог недоступен — разделители задач уже добавлены */ }
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(lines.join('\r\n'));
+  });
+
+  // GET /api/runs/:runId/tasks/:taskId/log — текст лога задачи для модалки
+  // ошибки (пустой error_message). Путь читается только внутри каталога
+  // логов ранса; лога нет → missing: true.
+  router.get('/:runId/tasks/:taskId/log', (req, res) => {
+    const run = getRuns().getById(req.params.runId);
+    if (!run) {
+      return res.status(404).json({ error: 'Run not found' });
+    }
+    const taskId = Number.parseInt(req.params.taskId, 10);
+    const tasks = getRunTasks().getByRunId(run.id);
+    const task = Number.isInteger(taskId) ? tasks.find(t => t.id === taskId) : null;
+    if (!task) {
+      return res.status(404).json({ error: 'Task not found' });
+    }
+
+    const runDir = resolveRunLogDir(run.id);
+    if (task.log_file_path && !isInsideRunDir(runDir, task.log_file_path)) {
+      // path traversal: путь вне каталога логов ранса
+      return res.status(400).json({ error: 'Invalid log path' });
+    }
+
+    const content = task.log_file_path ? readLogSafe(runDir, task.log_file_path) : null;
+    if (content == null) {
+      return res.json({ missing: true, content: '' });
+    }
+    res.json({ missing: false, content });
   });
 
   router.post('/:id/start', async (req, res) => {

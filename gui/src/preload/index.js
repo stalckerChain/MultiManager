@@ -20,6 +20,8 @@ const ALLOWED_INVOKE = new Set([
   'find-in-page:find',
   'find-in-page:stop',
   'backup:save-as',
+  'open-file',
+  'export:save-text',
   'core:restart',
 ]);
 
@@ -56,6 +58,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setZoom: (factor) => ipcRenderer.invoke('app:set-zoom', factor),
   getZoom: () => ipcRenderer.invoke('app:get-zoom'),
   backupSaveAs: (fileName) => ipcRenderer.invoke('backup:save-as', fileName),
+  // Открыть файл лога системным приложением (ТЗ-14 шаг 4)
+  openFile: (filePath) => {
+    if (!filePath || typeof filePath !== 'string' || filePath.length > 4096) {
+      return Promise.reject(new Error('Invalid file path'));
+    }
+    return ipcRenderer.invoke('open-file', filePath);
+  },
+  // Сохранение текстового отчёта через диалог Electron (ТЗ-14 шаг 4)
+  exportSaveText: (fileName, content) => ipcRenderer.invoke('export:save-text', fileName, content),
   coreRestart: () => ipcRenderer.invoke('core:restart'),
   onZoomChanged: (callback) => {
     const handler = (event, factor) => callback(factor);

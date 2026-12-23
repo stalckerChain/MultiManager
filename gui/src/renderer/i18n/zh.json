@@ -341,7 +341,12 @@
       "started": "开始时间",
       "completed": "完成时间",
       "openLog": "打开日志",
-      "noText": "错误文本未保存"
+      "noText": "错误文本未保存",
+      "copy": "复制",
+      "copied": "已复制",
+      "copyError": "复制失败",
+      "loading": "正在加载日志…",
+      "logMissing": "日志不存在"
     },
     "runCancelled": "任务已取消",
     "status": {
@@ -425,7 +430,13 @@
     "editingRun": "正在编辑运行任务「{{name}}」",
     "scheduleNotFound": "未找到计划",
     "runNotFound": "未找到运行",
-    "scheduleProcessing": "无法保存选择：计划正在执行"
+    "scheduleProcessing": "无法保存选择：计划正在执行",
+    "startProfile": "启动",
+    "profileStarted": "配置文件「{{name}}」已启动",
+    "profileAlreadyRunning": "配置文件已在运行",
+    "exportReport": "报告",
+    "reportSaved": "报告已保存：{{path}}",
+    "openLogFailed": "无法打开日志"
   },
   "confirmDelete": {
     "ok": "确定",

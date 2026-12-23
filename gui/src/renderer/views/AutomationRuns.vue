@@ -66,6 +66,13 @@
               {{ t('automation.edit') }}
             </a-button>
             <a-button
+              size="small"
+              :loading="exportingId === run.id"
+              @click.stop="handleExportReport(run)"
+            >
+              <DownloadOutlined /> {{ t('automation.exportReport') }}
+            </a-button>
+            <a-button
               v-if="run.status === 'pending'"
               size="small"
               type="primary"
@@ -99,6 +106,7 @@
                   <tr>
                     <th class="text-left p-2 border border-slate-600 bg-slate-700 whitespace-nowrap sticky top-0 z-10">{{ t('automation.columns.profile') }}</th>
                     <th class="text-left p-2 border border-slate-600 bg-slate-700 whitespace-nowrap sticky top-0 z-10">{{ t('automation.columns.profileId') }}</th>
+                    <th class="text-center p-2 border border-slate-600 bg-slate-700 whitespace-nowrap sticky top-0 z-10">{{ t('automation.columns.actions') }}</th>
                     <th
                       v-for="proj in runProjects[run.id]"
                       :key="proj"
@@ -116,6 +124,16 @@
                     >
                     <td class="p-2 border border-slate-600 font-medium whitespace-nowrap">{{ group.profileName }}</td>
                     <td class="p-2 border border-slate-600 text-xs text-slate-400 whitespace-nowrap">{{ group.profileId }}</td>
+                    <td class="p-2 border border-slate-600 text-center whitespace-nowrap">
+                      <a-button
+                        size="small"
+                        type="primary"
+                        :loading="startingProfiles[group.profileId]"
+                        @click.stop="handleStartProfile(run, group)"
+                      >
+                        {{ t('automation.startProfile') }}
+                      </a-button>
+                    </td>
                     <td
                       v-for="proj in runProjects[run.id]"
                       :key="proj"
@@ -142,7 +160,7 @@
                           class="w-4 h-4 rounded cursor-pointer"
                           :class="cellColorClass(getTaskStatus(run.id, proj, profileKey))"
                           :title="getTaskStatus(run.id, proj, profileKey)"
-                          @click="openLog(getTaskLog(run.id, proj, profileKey))"
+                          @click="openTaskError(run.id, proj, profileKey)"
                         />
                       </div>
                     </td>
@@ -163,6 +181,7 @@
       :title="taskErrorInfo ? `${taskErrorInfo.projectName} × ${taskErrorInfo.profileName}` : ''"
       :footer="null"
       width="720px"
+      :body-style="{ resize: 'both', overflow: 'auto', minWidth: '360px', minHeight: '220px' }"
     >
       <div v-if="taskErrorInfo" class="space-y-3">
         <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
@@ -171,8 +190,9 @@
           <span>{{ t('automation.taskError.started') }}: {{ taskErrorInfo.task.started_at || '—' }}</span>
           <span>{{ t('automation.taskError.completed') }}: {{ taskErrorInfo.task.completed_at || '—' }}</span>
         </div>
-        <pre class="bg-slate-900 border border-slate-600 rounded p-3 text-xs text-red-400 whitespace-pre-wrap break-words max-h-[50vh] overflow-auto">{{ taskErrorInfo.task.error_message || t('automation.taskError.noText') }}</pre>
-        <div class="flex justify-end">
+        <pre class="bg-slate-900 border border-slate-600 rounded p-3 text-xs text-red-400 whitespace-pre-wrap break-words max-h-[50vh] overflow-auto select-text">{{ taskErrorDisplay }}</pre>
+        <div class="flex justify-end gap-2">
+          <a-button :disabled="!taskErrorDisplay" @click="copyTaskError">{{ t('automation.taskError.copy') }}</a-button>
           <a-button type="primary" @click="openLog(taskErrorInfo.task.log_file_path)">{{ t('automation.taskError.openLog') }}</a-button>
         </div>
       </div>
@@ -199,17 +219,20 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useTranslation } from 'i18next-vue';
 import { message } from 'ant-design-vue';
-import { ReloadOutlined } from '@ant-design/icons-vue';
+import { ReloadOutlined, DownloadOutlined } from '@ant-design/icons-vue';
 import { useAutomationStore } from '../stores/automation.js';
+import { useBrowserStore } from '../stores/browser.js';
+import client from '../api/client.js';
 import { formatLocalDateTime, getTimestampMs } from '../utils/dateTime.js';
 import { shortTaskError } from '../utils/task-error.js';
 
 const { t } = useTranslation();
 const store = useAutomationStore();
+const browserStore = useBrowserStore();
 const router = useRouter();
 
 const expandedId = ref(null);
@@ -342,17 +365,66 @@ function getTaskError(runId, projectName, profileKey) {
   return task ? task.error_message : null;
 }
 
-// Модалка полной ошибки задачи (ТЗ-11 шаг 2): клик по красному квадрату.
+// Модалка ошибки задачи (ТЗ-11 шаг 2): клик по квадрату (ТЗ-14 шаг 4 —
+// всегда, включая успешные задачи).
 const taskErrorOpen = ref(false);
 const taskErrorInfo = ref(null);
 
-function openTaskError(runId, projectName, profileKey) {
+async function openTaskError(runId, projectName, profileKey) {
   const group = groupedTasks(runId)[profileKey];
   if (!group) return;
   const task = group.tasks.find(t => t.project_name === projectName);
   if (!task) return;
-  taskErrorInfo.value = { task, profileName: group.profileName, projectName };
+  taskErrorInfo.value = {
+    task,
+    profileName: group.profileName,
+    projectName,
+    logText: '',
+    logMissing: false,
+    logLoading: false,
+  };
   taskErrorOpen.value = true;
+
+  // Пустой error_message → подтянуть текст из лога задачи (ТЗ-14 шаг 4)
+  if (!task.error_message) {
+    taskErrorInfo.value.logLoading = true;
+    try {
+      const { data } = await client.get(`/api/runs/${runId}/tasks/${task.id}/log`);
+      if (taskErrorInfo.value?.task.id === task.id) {
+        taskErrorInfo.value = {
+          ...taskErrorInfo.value,
+          logLoading: false,
+          logMissing: !!data.missing,
+          logText: data.content || '',
+        };
+      }
+    } catch (_e) {
+      if (taskErrorInfo.value?.task.id === task.id) {
+        taskErrorInfo.value = { ...taskErrorInfo.value, logLoading: false, logMissing: true };
+      }
+    }
+  }
+}
+
+const taskErrorDisplay = computed(() => {
+  const info = taskErrorInfo.value;
+  if (!info) return '';
+  if (info.task.error_message) return info.task.error_message;
+  if (info.logLoading) return t('automation.taskError.loading');
+  if (info.logMissing) return t('automation.taskError.logMissing');
+  if (info.logText) return info.logText;
+  return t('automation.taskError.noText');
+});
+
+async function copyTaskError() {
+  const value = taskErrorDisplay.value;
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    message.success(t('automation.taskError.copied'));
+  } catch (_e) {
+    message.error(t('automation.taskError.copyError'));
+  }
 }
 
 function cellColorClass(status) {
@@ -367,11 +439,65 @@ function cellColorClass(status) {
   return map[status] || 'bg-slate-700';
 }
 
-function openLog(logPath) {
-  if (logPath) {
-    if (window.electronAPI?.openFile) {
-      window.electronAPI.openFile(logPath);
+async function openLog(logPath) {
+  if (!logPath) return;
+  try {
+    await window.electronAPI?.openFile?.(logPath);
+  } catch (err) {
+    message.error(err.message || t('automation.openLogFailed'));
+  }
+}
+
+// Запуск профиля из строки группы аккаунта (ТЗ-14 шаг 4): паттерн
+// startProfile из Profiles.vue, без перехода на страницу профилей.
+const startingProfiles = ref({});
+
+async function handleStartProfile(run, group) {
+  const profileId = group.profileId;
+  if (startingProfiles.value[profileId]) return;
+  startingProfiles.value[profileId] = true;
+  try {
+    await browserStore.start(profileId);
+    message.success(t('automation.profileStarted', { name: group.profileName }));
+  } catch (err) {
+    const apiMsg = err.response?.data?.error;
+    if (err.response?.status === 409) {
+      // уже запущен — понятный warning из ответа API
+      message.warning(apiMsg || t('automation.profileAlreadyRunning'));
+    } else if (err.code === 'PRECONDITION_FAILED') {
+      message.warning(apiMsg || err.message);
+    } else {
+      message.error(apiMsg || err.message);
     }
+  } finally {
+    startingProfiles.value[profileId] = false;
+  }
+}
+
+// Экспорт отчёта прогона (ТЗ-14 шаг 4): один .txt через диалог Electron.
+const exportingId = ref(null);
+
+function sanitizeReportFileName(name) {
+  return String(name == null ? '' : name)
+    // eslint-disable-next-line no-control-regex
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+    .replace(/[.\s]+$/g, '')
+    .slice(0, 100)
+    .trim() || 'run';
+}
+
+async function handleExportReport(run) {
+  if (exportingId.value) return;
+  exportingId.value = run.id;
+  try {
+    const { data } = await client.get(`/api/runs/${run.id}/export`, { responseType: 'text' });
+    const fileName = `${sanitizeReportFileName(run.name)}.txt`;
+    const result = await window.electronAPI?.exportSaveText?.(fileName, typeof data === 'string' ? data : String(data));
+    if (result?.saved) message.success(t('automation.reportSaved', { path: result.path }));
+  } catch (err) {
+    message.error(err.response?.data?.error || err.message);
+  } finally {
+    exportingId.value = null;
   }
 }
 

@@ -340,6 +340,44 @@ if (process.platform === 'win32') {
     return { port, token: getCoreToken() };
   });
 
+  // Открытие файла системным приложением (ТЗ-14 шаг 4): «Открыть лог»
+  // в AutomationRuns/AutomationHistory.
+  ipcMain.handle('open-file', async (_event, filePath) => {
+    if (typeof filePath !== 'string' || !filePath || filePath.length > 4096) {
+      throw new Error('Invalid file path');
+    }
+    if (!path.isAbsolute(filePath)) {
+      throw new Error('Invalid file path');
+    }
+    if (!fs.existsSync(filePath)) {
+      throw new Error('File not found');
+    }
+    const err = await shell.openPath(filePath);
+    if (err) throw new Error(err);
+    return { ok: true };
+  });
+
+  // Экспорт отчёта ранса (ТЗ-14 шаг 4): save-dialog + запись текста в .txt.
+  ipcMain.handle('export:save-text', async (_event, fileName, content) => {
+    if (typeof fileName !== 'string' || typeof content !== 'string') {
+      throw new Error('Invalid export payload');
+    }
+    if (!/^[\w.\- ()[\]]{1,120}\.txt$/i.test(fileName)) {
+      throw new Error('Invalid file name');
+    }
+    if (content.length > 512 * 1024 * 1024) {
+      throw new Error('Export too large');
+    }
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save run report',
+      defaultPath: fileName,
+      filters: [{ name: 'Text file', extensions: ['txt'] }],
+    });
+    if (result.canceled || !result.filePath) return { saved: false };
+    fs.writeFileSync(result.filePath, content, 'utf8');
+    return { saved: true, path: result.filePath };
+  });
+
   tray = createTray(mainWindow, async () => {
     app.isQuitting = true;
     await gracefulShutdown();

@@ -341,7 +341,12 @@
       "started": "Started",
       "completed": "Completed",
       "openLog": "Open log",
-      "noText": "Error text was not saved"
+      "noText": "Error text was not saved",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyError": "Failed to copy",
+      "loading": "Loading log…",
+      "logMissing": "Log is missing"
     },
     "runCancelled": "Run cancelled",
     "status": {
@@ -425,7 +430,13 @@
     "editingRun": "Editing run tasks “{{name}}”",
     "scheduleNotFound": "Schedule not found",
     "runNotFound": "Run not found",
-    "scheduleProcessing": "Couldn't save the selection: the schedule is running"
+    "scheduleProcessing": "Couldn't save the selection: the schedule is running",
+    "startProfile": "Start",
+    "profileStarted": "Profile “{{name}}” started",
+    "profileAlreadyRunning": "Profile is already running",
+    "exportReport": "Report",
+    "reportSaved": "Report saved: {{path}}",
+    "openLogFailed": "Failed to open the log"
   },
   "confirmDelete": {
     "ok": "OK",

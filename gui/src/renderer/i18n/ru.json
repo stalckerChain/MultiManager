@@ -341,7 +341,12 @@
       "started": "Начало",
       "completed": "Завершение",
       "openLog": "Открыть лог",
-      "noText": "Текст ошибки не сохранён"
+      "noText": "Текст ошибки не сохранён",
+      "copy": "Копировать",
+      "copied": "Скопировано",
+      "copyError": "Не удалось скопировать",
+      "loading": "Загрузка лога…",
+      "logMissing": "Лог отсутствует"
     },
     "runCancelled": "Задача отменена",
     "status": {
@@ -425,7 +430,13 @@
     "editingRun": "Редактирование задач прогона «{{name}}»",
     "scheduleNotFound": "Расписание не найдено",
     "runNotFound": "Прогон не найден",
-    "scheduleProcessing": "Не смогли сохранить отметки: расписание выполняется"
+    "scheduleProcessing": "Не смогли сохранить отметки: расписание выполняется",
+    "startProfile": "Запустить",
+    "profileStarted": "Профиль «{{name}}» запущен",
+    "profileAlreadyRunning": "Профиль уже запущен",
+    "exportReport": "Отчёт",
+    "reportSaved": "Отчёт сохранён: {{path}}",
+    "openLogFailed": "Не удалось открыть лог"
   },
   "confirmDelete": {
     "ok": "OK",
