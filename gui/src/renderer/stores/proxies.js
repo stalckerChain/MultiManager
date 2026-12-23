@@ -47,8 +47,14 @@ export const useProxiesStore = defineStore('proxies', () => {
     return data;
   }
 
-  async function previewProxies(mode, id) {
-    const body = id ? { mode, id } : { mode };
+  // opts: { id, profileIds, onlyWithoutProxy } — ТЗ-16 п.10 (целевая выборка
+  // аккаунтов). Строковый второй аргумент трактуется как id (обратная совместимость).
+  async function previewProxies(mode, opts = {}) {
+    const { id, profileIds, onlyWithoutProxy } = typeof opts === 'string' ? { id: opts } : opts;
+    const body = { mode };
+    if (id) body.id = id;
+    if (profileIds && profileIds.length > 0) body.profile_ids = [...profileIds];
+    if (onlyWithoutProxy) body.only_without_proxy = true;
     const { data } = await client.post('/api/proxies/distribute/preview', body);
     return data;
   }
@@ -63,11 +69,16 @@ export const useProxiesStore = defineStore('proxies', () => {
     return data;
   }
 
-  async function distributeProxies(mode, workingProxyIds) {
-    const { data } = await client.post('/api/proxies/distribute', {
+  // opts: { profileIds, onlyWithoutProxy } — целевая выборка (ТЗ-16 п.10);
+  // без opts распределение идёт по всем профилям, как раньше.
+  async function distributeProxies(mode, workingProxyIds, opts = {}) {
+    const body = {
       mode,
       working_proxy_ids: workingProxyIds,
-    });
+    };
+    if (opts.profileIds && opts.profileIds.length > 0) body.profile_ids = [...opts.profileIds];
+    if (opts.onlyWithoutProxy) body.only_without_proxy = true;
+    const { data } = await client.post('/api/proxies/distribute', body);
     return data;
   }
 

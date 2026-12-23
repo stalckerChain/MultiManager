@@ -23,7 +23,14 @@ import { useTranslation } from 'i18next-vue';
 import client from '../api/client.js';
 import { useProxiesStore } from '../stores/proxies.js';
 
-const props = defineProps({ open: Boolean, mode: { type: String, default: 'used' } });
+const props = defineProps({
+  open: Boolean,
+  mode: { type: String, default: 'used' },
+  // Целевая выборка аккаунтов (ТЗ-16 п.10): на странице Proxies пустая —
+  // операция по всем профилям, как раньше.
+  profileIds: { type: Array, default: () => [] },
+  onlyWithoutProxy: { type: Boolean, default: false },
+});
 const emit = defineEmits(['update:open', 'finished']);
 
 const { t } = useTranslation();
@@ -69,11 +76,19 @@ async function refresh() {
   }
 }
 
+// Сверка целевой выборки: не подхватывать чужую операцию (другие аккаунты/фильтр).
+function matchesSelection(op) {
+  const opIds = [...(op.profile_ids || [])].sort().join(',');
+  const wantIds = [...(props.profileIds || [])].sort().join(',');
+  return opIds === wantIds && Boolean(op.only_without_proxy) === Boolean(props.onlyWithoutProxy);
+}
+
 async function loadActiveOperation() {
   const { data } = await client.get('/api/proxies/distribute/preview');
   const active = data.find(item =>
     item.mode === props.mode &&
-    (item.status === 'running' || (item.status === 'stopped' && !item.completed_at))
+    (item.status === 'running' || (item.status === 'stopped' && !item.completed_at)) &&
+    matchesSelection(item)
   );
   if (active) {
     operation.value = active;
@@ -85,13 +100,23 @@ async function loadActiveOperation() {
 
 async function start() {
   try {
-    operation.value = await proxiesStore.previewProxies(props.mode);
+    operation.value = await proxiesStore.previewProxies(props.mode, {
+      profileIds: props.profileIds,
+      onlyWithoutProxy: props.onlyWithoutProxy,
+    });
     beginPolling();
   } catch (err) {
     if (err.code === 'ALREADY_RUNNING' && err.operationId) {
-      message.info(t('proxies.alreadyRunning'));
-      operation.value = await proxiesStore.getPreview(err.operationId);
-      beginPolling();
+      const existing = await proxiesStore.getPreview(err.operationId).catch(() => null);
+      if (existing && matchesSelection(existing)) {
+        message.info(t('proxies.alreadyRunning'));
+        operation.value = existing;
+        beginPolling();
+      } else {
+        // Чужая операция (другая выборка): свою запустить нельзя — выходим.
+        message.info(t('proxies.alreadyRunning'));
+        visible.value = false;
+      }
     } else {
       message.error(err.message || t('proxies.distributePreviewError'));
     }

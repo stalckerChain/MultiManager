@@ -189,4 +189,44 @@ describe('proxies store', () => {
     const store = useProxiesStore();
     await expect(store.distributeProxies('used', [1])).rejects.toThrow('distribute failed');
   });
+
+  it('previewProxies пробрасывает profile_ids и only_without_proxy (ТЗ-16 п.10)', async () => {
+    client.post.mockResolvedValue({ data: { id: 'op-1', status: 'running' } });
+    const store = useProxiesStore();
+    await store.previewProxies('all', { profileIds: ['a', 'b'], onlyWithoutProxy: true });
+    expect(client.post).toHaveBeenCalledWith('/api/proxies/distribute/preview', {
+      mode: 'all',
+      profile_ids: ['a', 'b'],
+      only_without_proxy: true,
+    });
+  });
+
+  it('previewProxies без опций не добавляет поля выборки', async () => {
+    client.post.mockResolvedValue({ data: { id: 'op-1', status: 'running' } });
+    const store = useProxiesStore();
+    await store.previewProxies('used');
+    expect(client.post).toHaveBeenCalledWith('/api/proxies/distribute/preview', { mode: 'used' });
+  });
+
+  it('distributeProxies пробрасывает profile_ids и only_without_proxy', async () => {
+    client.post.mockResolvedValue({ data: { assigned_profiles: 2 } });
+    const store = useProxiesStore();
+    await store.distributeProxies('all', [1], { profileIds: ['a', 'b'], onlyWithoutProxy: true });
+    expect(client.post).toHaveBeenCalledWith('/api/proxies/distribute', {
+      mode: 'all',
+      working_proxy_ids: [1],
+      profile_ids: ['a', 'b'],
+      only_without_proxy: true,
+    });
+  });
+
+  it('distributeProxies без opts не добавляет поля выборки (поведение прежнее)', async () => {
+    client.post.mockResolvedValue({ data: { assigned_profiles: 4 } });
+    const store = useProxiesStore();
+    await store.distributeProxies('all', [1, 2]);
+    expect(client.post).toHaveBeenCalledWith('/api/proxies/distribute', {
+      mode: 'all',
+      working_proxy_ids: [1, 2],
+    });
+  });
 });

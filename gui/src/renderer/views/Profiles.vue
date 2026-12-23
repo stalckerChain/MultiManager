@@ -21,6 +21,7 @@
           <a-button size="small" :disabled="selectedRowKeys.length === 0" @click="bulkStart">{{ t('profiles.bulkStart') }}</a-button>
           <a-button size="small" :disabled="selectedRowKeys.length === 0" @click="bulkStop">{{ t('profiles.bulkStop') }}</a-button>
           <a-button size="small" danger :disabled="selectedRowKeys.length === 0" @click="openBulkDelete">{{ t('profiles.bulkDelete') }}</a-button>
+          <a-button size="small" :disabled="selectedRowKeys.length === 0" @click="openProxyDistribute">{{ t('proxies.distributeSelected') }}</a-button>
           <a-button size="small" :disabled="selectedRowKeys.length === 0" @click="bulkClean">{{ t('profiles.bulkClean') }}</a-button>
         </a-space>
         <span class="text-xs text-slate-400">Selected: {{ selectedRowKeys.length }}</span>
@@ -150,6 +151,41 @@
         <p class="text-sm text-orange-400 mt-1">{{ t('confirmDelete.runningProfilesReason') }}</p>
       </div>
     </ConfirmDeleteModal>
+
+    <!-- ТЗ-16 п.10: распределение прокси выбранным аккаунтам -->
+    <a-modal v-model:open="proxyDistOpen" :title="t('proxies.distributeSelectTitle')" :footer="false">
+      <div class="space-y-4">
+        <div class="text-sm font-medium">{{ t('proxies.distributeSelectedCount', { count: proxyDistIds.length }) }}</div>
+        <div>
+          <div class="text-sm text-slate-500 mb-1">{{ t('proxies.distributeSource') }}</div>
+          <a-radio-group v-model:value="proxyDistMode">
+            <a-radio value="all">{{ t('proxies.distributeSourceAll') }}</a-radio>
+            <a-radio value="used">{{ t('proxies.distributeSourceUsed') }}</a-radio>
+          </a-radio-group>
+        </div>
+        <a-checkbox v-model:checked="proxyDistOnlyWithoutProxy">{{ t('proxies.distributeOnlyWithout') }}</a-checkbox>
+        <div class="flex justify-end gap-2">
+          <a-button @click="proxyDistOpen = false">{{ t('common.cancel') }}</a-button>
+          <a-button type="primary" @click="startProxyDistribute">{{ t('common.next') }}</a-button>
+        </div>
+      </div>
+    </a-modal>
+
+    <ProxyPreviewModal v-model:open="proxyDistPreviewOpen" :mode="proxyDistMode"
+      :profile-ids="proxyDistIds" :only-without-proxy="proxyDistOnlyWithoutProxy"
+      @finished="onProxyDistFinished" />
+
+    <ConfirmDeleteModal v-model:open="proxyDistConfirmOpen" :title="t('proxies.distributeConfirmTitle')"
+      :message="proxyDistMessage" :loading="proxyDistConfirmLoading"
+      :ok-text="t('common.confirm')" :checkbox-text="t('proxies.distributeCheckbox')" :danger="false"
+      @confirm="confirmProxyDistribution" @cancel="cancelProxyDistribution">
+      <div v-if="proxyDistPreview" class="space-y-1 text-sm">
+        <div>{{ t('proxies.distributeChecked', { count: proxyDistPreview.checked_count }) }}</div>
+        <div>{{ t('proxies.distributeWorking', { count: proxyDistPreview.working_count }) }}</div>
+        <div>{{ t('proxies.distributeFailed', { count: proxyDistPreview.failed_count }) }}</div>
+        <div class="pt-1 font-medium">{{ t('proxies.distributeProfiles', { count: proxyDistPreview.profiles_count }) }}</div>
+      </div>
+    </ConfirmDeleteModal>
   </div>
 </template>
 
@@ -170,6 +206,7 @@ import ProfileModal from './ProfileModal.vue';
 import ProxyModal from './ProxyModal.vue';
 import CookieImportModal from './CookieImportModal.vue';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal.vue';
+import ProxyPreviewModal from '../components/ProxyPreviewModal.vue';
 import AccountSetupModal from '../components/AccountSetupModal.vue';
 import { createPageSizeStore } from '../utils/page-size.js';
 
@@ -188,6 +225,16 @@ const cookieImportOpen = ref(false);
 const cookieImportProfileId = ref(null);
 const accountSetupOpen = ref(false);
 const accountSetupMode = ref('create');
+
+// ТЗ-16 п.10: распределение прокси выбранным аккаунтам
+const proxyDistOpen = ref(false);
+const proxyDistPreviewOpen = ref(false);
+const proxyDistMode = ref('all');
+const proxyDistOnlyWithoutProxy = ref(false);
+const proxyDistIds = ref([]);
+const proxyDistPreview = ref(null);
+const proxyDistConfirmOpen = ref(false);
+const proxyDistConfirmLoading = ref(false);
 
 const proxyModalOpen = ref(false);
 const editingProxy = ref(null);
@@ -399,6 +446,71 @@ async function confirmSingleDelete() {
   } finally {
     singleDeleteLoading.value = false;
     pendingDeleteProfile.value = null;
+  }
+}
+
+const proxyDistMessage = computed(() => {
+  if (!proxyDistPreview.value) return '';
+  return t('proxies.distributeConfirmMessage', {
+    profiles: proxyDistPreview.value.profiles_count,
+  });
+});
+
+function openProxyDistribute() {
+  // Снимок выделения на момент открытия: изменение таблицы под модалкой
+  // не должно менять целевую выборку.
+  proxyDistIds.value = [...selectedRowKeys.value];
+  proxyDistMode.value = 'all';
+  proxyDistOnlyWithoutProxy.value = false;
+  proxyDistPreview.value = null;
+  proxyDistOpen.value = true;
+}
+
+function startProxyDistribute() {
+  proxyDistOpen.value = false;
+  proxyDistPreviewOpen.value = true;
+}
+
+// Preview — фоновая операция: модалка стартует её, опрашивает и по завершении
+// (в т.ч. после stop с частичными результатами) возвращает результат сюда.
+function onProxyDistFinished(operation) {
+  proxyDistPreviewOpen.value = false;
+  proxyDistPreview.value = operation;
+  if (operation.working_count === 0) {
+    if (operation.status === 'failed') {
+      message.error(operation.error || t('proxies.distributePreviewError'));
+    } else {
+      message.error(t('proxies.distributeNoWorking'));
+    }
+    proxyDistPreview.value = null;
+    return;
+  }
+  proxyDistConfirmOpen.value = true;
+}
+
+function cancelProxyDistribution() {
+  proxyDistPreview.value = null;
+}
+
+async function confirmProxyDistribution() {
+  if (!proxyDistPreview.value) return;
+  proxyDistConfirmLoading.value = true;
+  try {
+    const result = await proxiesStore.distributeProxies(
+      proxyDistMode.value,
+      proxyDistPreview.value.working_proxy_ids,
+      { profileIds: proxyDistIds.value, onlyWithoutProxy: proxyDistOnlyWithoutProxy.value }
+    );
+    proxyDistConfirmOpen.value = false;
+    message.success(t('proxies.distributeSuccess', { assigned: result.assigned_profiles }));
+    proxyDistPreview.value = null;
+    await Promise.all([profilesStore.fetchAll(), proxiesStore.fetchAll()]);
+  } catch (err) {
+    message.error(err.message || t('proxies.distributeError'));
+    proxyDistConfirmOpen.value = false;
+    proxyDistPreview.value = null;
+  } finally {
+    proxyDistConfirmLoading.value = false;
   }
 }
 
