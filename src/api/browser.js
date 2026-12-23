@@ -7,7 +7,7 @@ const { getDatabase, createProfileQueries, createProxyQueries, createLogQueries 
 const { checkProxy, rotateProxy, getTimezoneByIp } = require('../proxy');
 const { getBrowserDataDir, getExtensionsFromProfileDir } = require('../core/profile-path');
 const { cleanProfileCaches } = require('../core/storage-stats');
-const { logger, createProfileLogger, appendRunStage, resolveRunLogPath } = require('../logger');
+const { logger, createProfileLogger, closeProfileLogger, closeAllProfileLoggers, appendRunStage, resolveRunLogPath } = require('../logger');
 const { broadcastStatus } = require('../core/websocket');
 const { humanType } = require('../typing');
 const { validate, browserTypeSchema } = require('./validate');
@@ -202,6 +202,7 @@ function cleanupProfile(profileId) {
 
   profileLogger.warn({ profileId }, 'Browser process died unexpectedly, cleaned up');
   logQueries.add(profileId, 'warn', 'Browser process died unexpectedly, cleaned up');
+  closeProfileLogger(profileId);
 
   runningProfiles.delete(profileId);
   profileWindows.delete(profileId);
@@ -901,6 +902,7 @@ async function stopProfile(profileId) {
 
     const profileLogger = createProfileLogger(profileId);
     await gracefulCloseBrowser(child, profileId, profileLogger, logQueries);
+    closeProfileLogger(profileId);
   }
 
   profileQueries.updateStatus(profileId, 'stopped');
@@ -1416,6 +1418,7 @@ router.post('/shutdown', asyncHandler(async (req, res) => {
   });
 
   await Promise.allSettled(closePromises);
+  closeAllProfileLoggers();
   runningProfiles.clear();
   profileWindows.clear();
   cdpPorts.clear();

@@ -63,16 +63,56 @@ const logger = pino({
   transport: { targets },
 });
 
+/**
+ * Профильные логгеры кэшируются по profileId: pino.destination держит открытый
+ * файловый дескриптор, и без кэша каждый старт/стоп/очистка профиля плодил бы
+ * новый дескриптор, который никто не закрывает (утечка FD → со временем профили
+ * перестают запускаться из-за исчерпания лимита). Один профиль — один дескриптор,
+ * закрывается через closeProfileLogger при остановке/очистке.
+ */
+const profileLoggers = new Map();
+
 function createProfileLogger(profileId) {
+  const cached = profileLoggers.get(profileId);
+  if (cached) return cached.logger;
+
   const logsDir = path.join(appDir, 'logs');
   ensureDir(logsDir);
 
   const logFile = path.join(logsDir, `profile_${profileId}.log`);
   const dest = pino.destination({ dest: logFile, sync: true });
-
-  return pino({
+  const logger = pino({
     level: 'debug',
   }, dest);
+
+  profileLoggers.set(profileId, { logger, dest });
+  return logger;
+}
+
+/**
+ * Закрывает дескриптор профильного логгера (идемпотентно). Вызывается при
+ * остановке, очистке и shutdown — после закрытия следующий createProfileLogger
+ * откроет файл заново.
+ */
+function closeProfileLogger(profileId) {
+  const entry = profileLoggers.get(profileId);
+  if (!entry) return;
+  profileLoggers.delete(profileId);
+  try {
+    if (typeof entry.dest.flushSync === 'function') entry.dest.flushSync();
+  } catch { /* ignore */ }
+  try {
+    entry.dest.end();
+  } catch { /* ignore */ }
+}
+
+/**
+ * Закрывает все открытые профильные дескрипторы (shutdown).
+ */
+function closeAllProfileLoggers() {
+  for (const profileId of Array.from(profileLoggers.keys())) {
+    closeProfileLogger(profileId);
+  }
 }
 
 // --- Run-логи automation ---
@@ -208,6 +248,8 @@ function cleanupRunLogs(opts = {}) {
 module.exports = {
   logger,
   createProfileLogger,
+  closeProfileLogger,
+  closeAllProfileLoggers,
   getAppDir,
   getRunLogsDir,
   sanitizeLogName,

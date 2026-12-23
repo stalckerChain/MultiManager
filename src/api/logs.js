@@ -57,6 +57,12 @@ router.get('/tail', async (req, res) => {
     const stream = fs.createReadStream(logPath, { start, encoding: 'utf-8' });
     let content = '';
 
+    stream.on('error', (err) => {
+      // Файл мог быть удалён/пересоздан между stat и открытием: без обработчика
+      // 'error' событие стало бы необработанным исключением процесса.
+      if (!res.headersSent) res.status(500).json({ error: err.message });
+      else res.end();
+    });
     stream.on('data', (chunk) => { content += chunk; });
     stream.on('end', () => {
       const lines = content.split('\n');
