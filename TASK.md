@@ -1,118 +1,153 @@
-# TASK — ТЗ-17. Telegram: подтверждение после retry, /status → /runs, /update
+# TASK — ТЗ-18. Датасеты: переключаемая папка данных
 
-Источник требований: `ToDo.md`, ТЗ-17 (п. 9, 13, 14) — детали согласованы ранее.
-Программа из 5 шагов: реализация → тесты → документация → проверка.
-Коммит после каждого шага, без push. Версия **не бампается** (явного указания нет).
-`src/notify/telegram.js` в этой задаче трогаем (запрет ТЗ-14 снят — задача-владелец).
+Источник требований: `ToDo.md`, ТЗ-18 — дизайн согласован с пользователем
+(реестр в домашней папке, вкладка «Данные», фолбэк при пропавшей папке).
+Программа из 8 шагов: реализация → тесты → документация → бамп версии → проверка.
+Коммит после каждого шага, без push (push — по явному указанию).
+Версия задачи: **1.13.0** (бамп — шаг 7).
 
-## Согласованные решения (из ToDo.md ТЗ-17)
+## Согласованные решения
 
-1. **П.9 (вариант B):** после успешного `dup`/`retry` вместо немедленного запуска
-   (которого сейчас нет — прогон создаётся, а запускать его надо из меню вручную)
-   сразу отправляется сообщение с клавиатурой **в состоянии подтверждения** запуска
-   нового прогона: механизм `buildConfirmKeyboard` + `cstartrun:<id>` — минус 4 лишних тапа.
-2. **П.13:** rename `/status` → `/runs`: код, `HELP_TEXT`, `docs/TELEGRAM.md`,
-   README ×3, TS.md, API.md ×3, тесты. Полный rename **без алиаса**.
-   Исторические записи CHANGELOG не трогаем; `/api/*/status`-эндпоинты не трогаем;
-   мусор в командном меню бота (compress/agents/deny) — старый список команд в
-   BotFather, не наш код, не трогаем.
-3. **П.14:** команда `/update` с подтверждением (паттерн `trig → ctrig`:
-   первый ответ — «☝️ Подтвердите обновление» + `cupd`/`cancelconfirm`) →
-   `git pull --ff-only`, cwd = `stAuto0_path`, таймаут, вывод с редакцией секретов
-   (`https://token@`), ошибки — сообщением, рабочий код не ломаем (только `--ff-only`);
-   git берётся из PATH.
-4. ТЗ-14/ТЗ-15/ТЗ-16 не трогаем.
-
----
-
-## Шаг 1. П.9 — подтверждение запуска после dup/retry
-
-### Требования
-1. `src/notify/telegram.js`, ветка `dup`/`retry`: при `result.ok` — вместо
-   (или вместе с) прежнего ответа отправлять followUp-сообщение
-   «▶️ Создан прогон: …» с клеткой подтверждения: базовая клавиатура
-   `[[▶️ Запустить прогон (startrun:<id>)]]` через `buildConfirmKeyboard`
-   → `[[✅ Подтвердить (cstartrun:<id>), ❌ Отмена (cancelconfirm)]]`.
-   Контекст (меню/матрица/статус) не важен — followUp уходит всегда.
-2. Отмена: `cancelconfirm` по сообщению подтверждения снимает кнопки
-   (Map `pendingConfirms: chatId → {messageId}` — сверка по messageId,
-   прежнее поведение для статуса/меню не меняется). Запуск `cstartrun` по нему —
-   запись из Map удаляется.
-3. Ошибки cloneRun (404/400/прочее) — без followUp, как раньше.
-
-### Критерии приёмки
-- [x] dup/retry → followUp с «✅ Подтвердить» (`cstartrun:<id>`) и «❌ Отмена».
-- [x] «✅ Подтвердить» запускает новый прогон; «❌ Отмена» снимает кнопки,
-      статус/меню после отмены не ломаются.
-- [x] Ошибки cloneRun не показывают подтверждение.
-- [x] Тесты зелёные (63/63 в telegram-notify + telegram-callback, +5 новых).
+1. **Реестр датасетов:** JSON `%APPDATA%\MultiManager\datasets.json` (домашняя
+   папка = Electron userData; существует всегда, читается GUI-процессом **до**
+   старта Core). Схема: `{version:1, active:'default'|<id>, datasets:[{id,name,path,createdAt}]}`.
+   `active:'default'` → сама домашняя папка — **текущее поведение без изменений**.
+   Не БД (курица-яйцо: нужна до открытия любого `app.db`), не реестр Windows.
+2. **Точка координации одна:** `core-manager.js` при каждом fork передаёт
+   `MULTIMANAGER_DATA_DIR = resolveActiveDataDir(userData)` (env → `src/core/data-dir.js`);
+   рестарт уже есть — `core:restart` IPC (паттерн восстановления БД).
+3. **Guard переключения:** нет запущенных профилей (`running/starting`) и активных
+   ранов (`status='running'`) — иначе 409 (паттерн `settings.js:388-392`).
+4. **Пропавшая папка при старте:** фолбэк на дефолтный датасет + сообщение
+   пользователю (модалка с переходом во вкладку «Данные»); флаг живёт в
+   состоянии core-manager, отдаётся рендереру через IPC.
+5. **Вкладка Settings «Данные»:** список датасетов (всегда первым «По умолчанию»,
+   radio-активный, имя, путь), кнопки «Выбрать папку» / «Создать новую» /
+   переименование / удаление из списка (только из реестра, файлы не трогаем),
+   подтверждение перед переключением (рестарт), i18n ru/en/zh.
+6. **Фикс `backup:save-as`:** путь `userData\backups` → `backups` активного датасета.
+7. Документация: CHANGELOG Unreleased, docs/API.md ×3 (guard-эндпоинт), README ×3
+   (кратко), ToDo. ТЗ-14/15/16/17 не трогаем.
 
 ---
 
-## Шаг 2. П.13 — rename `/status` → `/runs`
+## Шаг 1. Модуль реестра `gui/src/main/datasets.js`
 
 ### Требования
-1. `src/notify/telegram.js`: хендлер команды, ответ `/start`, `HELP_TEXT`,
-   все комментарии и строки-подсказки («отправьте /status заново»).
-2. Тесты: `tests/unit/telegram-notify.test.js`,
-   `tests/integration/telegram-callback.test.js` — тексты команд и ожидания.
-3. Комментарий `src/db/queries.js` про строки `/status` в Telegram.
+1. Чистый модуль (только `fs`/`path`, без require electron — тестируется из vitest
+   как `app-data-dir.js`): `readRegistry(homeDir)`, `writeRegistry(homeDir, reg)`,
+   `resolveActiveDataDir(homeDir, reg)` → `{dir, missingPath|null}`,
+   `addDataset(reg, path, name?)`, `renameDataset(reg, id, name)`,
+   `removeDataset(reg, id)`, `DEFAULT_ID = 'default'`.
+2. Устойчивость: файла нет / битый JSON / active указывает на несуществующую
+   запись → дефолтное состояние, без исключений; `resolveActiveDataDir` при
+   отсутствии каталога датасета → фолбэк на home + `missingPath`.
+3. Валидация: путь абсолютный, не пустой; имя ≤ 100 символов, не пустое;
+   дубликаты по пути не добавляются; удаление активного датасета запрещено.
 
 ### Критерии приёмки
-- [x] `/runs` отвечает списком запусков; справка и `/start` указывают `/runs`.
-- [x] Ни одного остаточного `/status`-кода в `src/` и `tests/` (кроме
-      эндпоинтов `/api/*/status`, CHANGELOG-истории и STAUTO-доков).
-- [x] Тесты зелёные.
+- [x] Реестр читается/пишется, битый файл → дефолт, фолбэк при пропавшей папке.
+- [x] add/rename/remove/remove-active-запрещён работают как описано.
+- [x] Тесты зелёные (`tests/unit/gui-datasets.test.js`, 17/17).
 
 ---
 
-## Шаг 3. П.14 — команда `/update`
+## Шаг 2. Guard-эндпоинт в Core
 
 ### Требования
-1. `handleMessage`: `/update` → сообщение «☝️ Подтвердите обновление» с
-   `[[✅ Подтвердить (cupd), ❌ Отмена (cancelconfirm)]]`; в `HELP_TEXT` — новая строка.
-2. Callback `cupd` (в allowlist-ветке `handleCallbackQuery`, как `cancelconfirm`):
-   - `execFile('git', ['pull', '--ff-only'], { cwd: stAuto0_path, timeout: 120000,
-     windowsHide: true })`; cwd = `system_config.stAuto0_path` или дефолт
-     (паттерн `src/executor/launcher.js`); путь не существует → ошибка сообщением;
-   - результат (stdout+stderr, exit code) → `redactSecrets` → `truncate` →
-     сообщением; успех: «✅ Обновлено» + вывод; «Already up to date» → «✅ Уже актуально»;
-     ошибка (конфликт ff-only, нет git в PATH, таймаут) → «⚠️ …» сообщением;
-   - `redactSecrets` расширяется паттерном `https://…@` → `https://[redacted]@`
-     (секреты токенов в remote URL).
-   - Никаких `reset`/`checkout`/`stash` — только `--ff-only`, рабочий код не ломаем.
-3. `cupd` участвует в `pendingConfirms`-отмене как `cancelconfirm` (кнопки снимаются).
+1. `src/api/settings.js`: `GET /api/settings/dataset/switchable` →
+   `{switchable:true}` или `{switchable:false, error, code:'PROFILES_RUNNING'|'RUNS_RUNNING'}`
+   — логика 409 из `settings.js:388-392` (профили running/starting, раны running).
+2. Тест на эндпоинт (по образцу существующих тестов settings).
 
 ### Критерии приёмки
-- [x] `/update` → подтверждение → `git pull --ff-only` в `stAuto0_path`.
-- [x] Вывод без секретов (`https://token@` → `[redacted]`), ошибки — сообщением.
-- [x] Отмена снимает кнопки; конфликт/нет git/таймаут → понятное сообщение.
-- [x] Тесты зелёные (70/70, мок `child_process.execFile`, +7 новых).
+- [ ] Свободно → `switchable:true`; есть запущенный профиль/ран → `false` с причиной.
+- [ ] Тесты зелёные.
 
 ---
 
-## Шаг 4. Документация
+## Шаг 3. Интеграция GUI main-процесса
 
 ### Требования
-1. `docs/TELEGRAM.md`: `/status` → `/runs` везде, `/update` с описанием
-   подтверждения и `git pull --ff-only`, п.9 — подтверждение после dup/retry.
-2. `docs/API.md` + `API.en.md` + `API.zh.md`: секция Telegram callback —
-   `cupd`, команды бота `/runs`, подтверждение после dup/retry.
-3. `README.md` / `README.en.md` / `README.zh.md`: упоминание `/status` → `/runs`.
-4. `TS.md`: строка про команду `/status` → `/runs`.
-5. `CHANGELOG.md` (Unreleased): три пункта ТЗ-17.
-6. `ToDo.md`: ТЗ-17 → «В РАБОТЕ (см. TASK.md)».
+1. `core-manager.js`: `MULTIMANAGER_DATA_DIR` из `resolveActiveDataDir(userData, readRegistry(userData))`
+   при **каждом** fork (смена реестра подхватывается рестартом); запоминать
+   `missingPath` последнего разрешения; экспорт `getDataDirInfo()`.
+2. IPC + preload: `datasets:getInfo` → `{home, active, activePath, missingPath, datasets}`,
+   `datasets:add` (диалог `dialog:select-directory` с `createDirectory` → addDataset →
+   перечитать список), `datasets:create` (диалог → mkdir → add), `datasets:rename`,
+   `datasets:remove`, `datasets:select` (запись реестра → `core:restart` → возврат
+   `{port, token}`), `dialog:select-directory`.
+3. Фикс `backup:save-as`: `path.join(resolveActiveDataDir(userData).dir, 'backups', fileName)`.
 
 ### Критерии приёмки
-- [x] Документация синхронна ru/en/zh; история CHANGELOG не тронута.
+- [ ] Fork Core получает путь активного датасета; смена реестра + рестарт = новый env.
+- [ ] Все IPC работают, `backup:save-as` читает из активного датасета.
+- [ ] Тесты зелёные.
 
 ---
 
-## Шаг 5. Проверка
+## Шаг 4. GUI: вкладка «Данные» и предупреждение
 
 ### Требования
-1. `npm test` (полный), `npm run lint` (0 errors), `git diff --check`.
-2. Коммит шага.
+1. `Settings.vue`: вкладка `data` — карточка со списком (radio активный, имя, путь,
+   кнопки переименовать/удалить у не-default), кнопки «Выбрать папку» /
+   «Создать новую»; выбор → `GET /api/settings/dataset/switchable` → при `false`
+   `message.error`; иначе confirm («перезапуск ядра») → `datasets:select` →
+   `window.location.reload()`.
+2. Предупреждение при `missingPath` (глобальная модалка один раз за сессию:
+   «Папка данных не найдена …» → OK = переход во вкладку «Данные») + alert
+   во вкладке.
+3. i18n ru/en/zh: `settings.tabs.data`, `settings.data.*`.
 
 ### Критерии приёмки
-- [x] Сьют зелёный (119 файлов, 2087 passed / 5 skipped), линт 0 errors / 106 warnings, diff чистый.
+- [ ] Список/добавление/создание/переименование/удаление/переключение работают.
+- [ ] Guard: при запущенных профилях/ранах переключение блокируется с текстом.
+- [ ] Пропавшая папка → модалка + alert во вкладке; ru/en/zh полные.
+
+---
+
+## Шаг 5. Тесты и линт
+
+### Требования
+1. Полный `npm test`, `npm run lint`, `git diff --check`.
+
+### Критерии приёмки
+- [ ] Сьют зелёный, линт 0 errors, diff чистый.
+
+---
+
+## Шаг 6. Документация
+
+### Требования
+1. `CHANGELOG.md` Unreleased — фича датасетов + фикс `backup:save-as`.
+2. `docs/API.md` / `.en.md` / `.zh.md` — `GET /api/settings/dataset/switchable`.
+3. `README.md` / `.en.md` / `.zh.md` — краткое упоминание переключения папки данных.
+4. `ToDo.md` — ТЗ-18 → «В РАБОТЕ (см. TASK.md)» (если ещё не отмечено).
+
+### Критерии приёмки
+- [ ] Доки синхронны ru/en/zh, история CHANGELOG не тронута.
+
+---
+
+## Шаг 7. Бамп версии 1.13.0
+
+### Требования
+1. `npm version 1.13.0 --no-git-tag-version` в root и `gui/` (package.json + lock ×2).
+2. `CHANGELOG.md`: `## Unreleased` → `## v1.13.0`.
+3. `TS.md`: «Версия системы: 1.13.0».
+4. `ToDo.md`: ТЗ-18 → «ВЫПОЛНЕНО (v1.13.0)», ТЗ-17 → «ВЫПОЛНЕНО (v1.12.1)».
+5. Остатков предыдущей версии вне истории не остаётся (grep).
+
+### Критерии приёмки
+- [ ] 1.13.0 во всех актуальных местах, история не тронута.
+
+---
+
+## Шаг 8. Финальная проверка
+
+### Требования
+1. `npm test`, `npm run lint`, `git diff --check`, `git status` (чисто,
+   кроме не-трекаемого STAUTO-дока).
+
+### Критерии приёмки
+- [ ] Всё зелёное, дерево чистое.
