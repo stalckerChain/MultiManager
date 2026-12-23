@@ -36,6 +36,8 @@ function publicPreviewOperation(operation) {
     working_count: operation.working_count,
     failed_count: operation.failed_count,
     profiles_count: operation.profiles_count,
+    profile_ids: operation.profile_ids ? [...operation.profile_ids] : null,
+    only_without_proxy: operation.only_without_proxy,
     working_proxy_ids: [...operation.working_proxy_ids],
     time_budget_ms: operation.time_budget_ms,
     truncated: operation.truncated,
@@ -111,6 +113,23 @@ function getSourceProxyRows(ids, proxyQueries) {
   return ids.map(id => proxyQueries.getById(id)).filter(Boolean);
 }
 
+/**
+ * Целевая выборка аккаунтов для распределения (ТЗ-16 п.10): все профили →
+ * фильтр по profile_ids (только существующие) → фильтр «только без прокси».
+ * Без опций возвращает все профили — прежнее поведение не меняется.
+ */
+function getTargetProfiles(profileQueries, opts = {}) {
+  let profiles = profileQueries.getAll();
+  if (opts.profileIds && opts.profileIds.length > 0) {
+    const wanted = new Set(opts.profileIds);
+    profiles = profiles.filter(p => wanted.has(p.id));
+  }
+  if (opts.onlyWithoutProxy) {
+    profiles = profiles.filter(p => !p.proxy_id);
+  }
+  return profiles;
+}
+
 function runPreviewPool(operation, rows, queries, db) {
   const workerCount = Math.min(operation.parallel, rows.length);
   let nextIndex = 0;
@@ -165,11 +184,12 @@ function runPreviewPool(operation, rows, queries, db) {
   Promise.all(workers).then(finalize);
 }
 
-function startPreviewOperation(mode, id) {
+function startPreviewOperation(mode, id, opts = {}) {
   const db = getDatabase();
   const queries = createProxyQueries(db);
   const sourceRows = getSourceProxyRows(getSourceProxyIds(mode, queries), queries);
   const parallel = readProxyCheckParallel(db);
+  const targets = getTargetProfiles(createProfileQueries(db), opts);
 
   const operation = {
     id: id || uuidv4(),
@@ -179,7 +199,9 @@ function startPreviewOperation(mode, id) {
     checked_count: 0,
     working_count: 0,
     failed_count: 0,
-    profiles_count: createProfileQueries(db).getAll().length,
+    profiles_count: targets.length,
+    profile_ids: opts.profileIds && opts.profileIds.length > 0 ? [...opts.profileIds] : null,
+    only_without_proxy: Boolean(opts.onlyWithoutProxy),
     working_proxy_ids: [],
     truncated: false,
     stop_requested: false,
@@ -202,7 +224,8 @@ function startPreviewOperation(mode, id) {
 const router = express.Router();
 
 router.post('/distribute/preview', validate(distributePreviewSchema), (req, res) => {
-  const { mode, id } = req.body;
+  const { mode, id, profile_ids, only_without_proxy } = req.body;
+  const opts = { profileIds: profile_ids, onlyWithoutProxy: only_without_proxy };
 
   // Идемпотентность по id: повторный POST с тем же id возвращает текущую операцию.
   if (id && previewOperations.has(id)) {
@@ -217,7 +240,7 @@ router.post('/distribute/preview', validate(distributePreviewSchema), (req, res)
     throw err;
   }
 
-  const operation = startPreviewOperation(mode, id);
+  const operation = startPreviewOperation(mode, id, opts);
   res.status(202).json(publicPreviewOperation(operation));
 });
 
@@ -245,7 +268,7 @@ router.post('/distribute', validate(distributeSchema), asyncHandler(async (req, 
   const db = getDatabase();
   const proxyQueries = createProxyQueries(db);
   const profileQueries = createProfileQueries(db);
-  const { mode, working_proxy_ids } = req.body;
+  const { mode, working_proxy_ids, profile_ids, only_without_proxy } = req.body;
 
   const sourceIds = getSourceProxyIds(mode, proxyQueries);
   const sourceSet = new Set(sourceIds);
@@ -260,7 +283,15 @@ router.post('/distribute', validate(distributeSchema), asyncHandler(async (req, 
     throw badRequest('Нет рабочих прокси для распределения');
   }
 
-  const profiles = profileQueries.getAll();
+  // Целевая выборка (ТЗ-16 п.10): только выделенные аккаунты / только без прокси.
+  // 400 — только когда фильтр задан и никого не подошло; без фильтров поведение
+  // прежнее (пустой список профилей → assigned_profiles: 0).
+  const hasFilter = Boolean((profile_ids && profile_ids.length > 0) || only_without_proxy);
+  const profiles = getTargetProfiles(profileQueries, { profileIds: profile_ids, onlyWithoutProxy: only_without_proxy });
+  if (hasFilter && profiles.length === 0) {
+    throw badRequest('Нет аккаунтов для распределения под выбранный фильтр');
+  }
+
   const assignments = [];
   let cycle = [];
 

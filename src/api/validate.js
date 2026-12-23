@@ -161,6 +161,9 @@ const proxyImportSchema = z.object({
 const distributePreviewSchema = z.object({
   mode: z.enum(['used', 'all']),
   id: z.string().uuid('id должен быть UUID').optional(),
+  // Целевая выборка аккаунтов (ТЗ-16 п.10): без поля — все профили, как раньше.
+  profile_ids: z.array(z.string().uuid()).min(1).max(500).optional(),
+  only_without_proxy: z.boolean().optional(),
 });
 
 // GET-статус и stop не имеют тела: схемы фиксируют пустой контракт запроса.
@@ -170,6 +173,10 @@ const distributePreviewStopSchema = z.object({});
 const distributeSchema = z.object({
   mode: z.enum(['used', 'all']),
   working_proxy_ids: z.array(z.number().int().positive()),
+  // Целевая выборка аккаунтов (ТЗ-16 п.10): без полей — распределение по всем
+  // профилям, поведение прежних вызовов не меняется.
+  profile_ids: z.array(z.string().uuid()).min(1).max(500).optional(),
+  only_without_proxy: z.boolean().optional(),
 });
 
 // --- Browser ---

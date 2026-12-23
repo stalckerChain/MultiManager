@@ -109,10 +109,10 @@ function insertProxy({ host, port, type = 'http', proxy_rotation_url = null, use
   return proxyQueries.create({ type, host, port, proxy_rotation_url, username, password });
 }
 
-function insertProfile({ number, proxy_id = null, status = 'stopped' }) {
+function insertProfile({ number, proxy_id = null, status = 'stopped', id = `p${number}` }) {
   const db = dbMod.getDatabase();
   const defaults = {
-    id: `p${number}`,
+    id,
     number,
     name: `auto_${String(number).padStart(3, '0')}`,
     proxy_id,
@@ -701,6 +701,161 @@ describe('distribute: алгоритм распределения', () => {
     expect(res.status).toBe(200);
     expect(res.body.assigned_profiles).toBe(2);
     expect(res.body.used_proxies).toBe(3);
+  });
+});
+
+describe('distribute: целевая выборка (ТЗ-16 п.10)', () => {
+  const uuidA = '11111111-1111-4111-8111-111111111111';
+  const uuidB = '22222222-2222-4222-8222-222222222222';
+  const uuidC = '33333333-3333-4333-8333-333333333333';
+  const uuidMissing = '99999999-9999-4999-8999-999999999999';
+
+  it('preview: profiles_count — размер выборки profile_ids, а не всех профилей', async () => {
+    insertProfile({ number: 1, id: uuidA });
+    insertProfile({ number: 2, id: uuidB });
+    insertProfile({ number: 3, id: uuidC });
+
+    const res = await request(app).post('/api/proxies/distribute/preview').send({
+      mode: 'all',
+      profile_ids: [uuidA, uuidC],
+    });
+
+    expect(res.status).toBe(202);
+    expect(res.body.profiles_count).toBe(2);
+    expect(res.body.profile_ids).toEqual([uuidA, uuidC]);
+    expect(res.body.only_without_proxy).toBe(false);
+    await waitForPreview(app, res.body.id, { waitField: 'completed_at' });
+  });
+
+  it('preview: only_without_proxy учитывается в profiles_count', async () => {
+    insertProxy({ host: 'p1.com', port: 1001 });
+    insertProfile({ number: 1, id: uuidA, proxy_id: null });
+    insertProfile({ number: 2, id: uuidB, proxy_id: 1 });
+
+    const res = await request(app).post('/api/proxies/distribute/preview').send({
+      mode: 'all',
+      only_without_proxy: true,
+    });
+
+    expect(res.status).toBe(202);
+    expect(res.body.profiles_count).toBe(1);
+    expect(res.body.only_without_proxy).toBe(true);
+    await waitForPreview(app, res.body.id, { waitField: 'completed_at' });
+  });
+
+  it('preview без опций: profiles_count — все профили (поведение прежнее)', async () => {
+    insertProfile({ number: 1, id: uuidA });
+    insertProfile({ number: 2, id: uuidB });
+
+    const res = await request(app).post('/api/proxies/distribute/preview').send({ mode: 'all' });
+
+    expect(res.status).toBe(202);
+    expect(res.body.profiles_count).toBe(2);
+    expect(res.body.profile_ids).toBeNull();
+    await waitForPreview(app, res.body.id, { waitField: 'completed_at' });
+  });
+
+  it('distribute: назначает только profile_ids, остальные аккаунты не трогаются', async () => {
+    insertProxy({ host: 'p1.com', port: 1001 });
+    insertProxy({ host: 'p2.com', port: 1002 });
+    insertProfile({ number: 1, id: uuidA, proxy_id: null });
+    insertProfile({ number: 2, id: uuidB, proxy_id: null });
+    insertProfile({ number: 3, id: uuidC, proxy_id: 2 });
+
+    const res = await request(app).post('/api/proxies/distribute').send({
+      mode: 'all',
+      working_proxy_ids: [1],
+      profile_ids: [uuidA, uuidB],
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.assigned_profiles).toBe(2);
+    const byId = Object.fromEntries(getProfiles().map(p => [p.id, p.proxy_id]));
+    expect(byId[uuidA]).toBe(1);
+    expect(byId[uuidB]).toBe(1);
+    expect(byId[uuidC]).toBe(2); // не тронут
+  });
+
+  it('distribute: only_without_proxy не переписывает профили с прокси', async () => {
+    insertProxy({ host: 'p1.com', port: 1001 });
+    insertProxy({ host: 'p2.com', port: 1002 });
+    insertProfile({ number: 1, id: uuidA, proxy_id: null });
+    insertProfile({ number: 2, id: uuidB, proxy_id: 2 });
+
+    const res = await request(app).post('/api/proxies/distribute').send({
+      mode: 'all',
+      working_proxy_ids: [1, 2],
+      only_without_proxy: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.assigned_profiles).toBe(1);
+    const byId = Object.fromEntries(getProfiles().map(p => [p.id, p.proxy_id]));
+    expect([1, 2]).toContain(byId[uuidA]);
+    expect(byId[uuidB]).toBe(2); // с прокси — не тронут
+  });
+
+  it('distribute: оба фильтра вместе — пересечение', async () => {
+    insertProxy({ host: 'p1.com', port: 1001 });
+    insertProxy({ host: 'p2.com', port: 1002 });
+    insertProfile({ number: 1, id: uuidA, proxy_id: null });   // подходит
+    insertProfile({ number: 2, id: uuidB, proxy_id: null });   // нет прокси, но не выделен
+    insertProfile({ number: 3, id: uuidC, proxy_id: 2 });      // выделен, но с прокси
+
+    const res = await request(app).post('/api/proxies/distribute').send({
+      mode: 'all',
+      working_proxy_ids: [1],
+      profile_ids: [uuidA, uuidC],
+      only_without_proxy: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.assigned_profiles).toBe(1);
+    const byId = Object.fromEntries(getProfiles().map(p => [p.id, p.proxy_id]));
+    expect(byId[uuidA]).toBe(1);
+    expect(byId[uuidB]).toBeNull();
+    expect(byId[uuidC]).toBe(2);
+  });
+
+  it('distribute: фильтр без совпадений → 400, назначения не меняются', async () => {
+    insertProxy({ host: 'p1.com', port: 1001 });
+    insertProfile({ number: 1, id: uuidA, proxy_id: null });
+
+    const res = await request(app).post('/api/proxies/distribute').send({
+      mode: 'all',
+      working_proxy_ids: [1],
+      profile_ids: [uuidMissing],
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/фильтр/);
+    expect(getProfiles()[0].proxy_id).toBeNull();
+  });
+
+  it('distribute: only_without_proxy, когда у всех есть прокси → 400', async () => {
+    insertProxy({ host: 'p1.com', port: 1001 });
+    insertProfile({ number: 1, id: uuidA, proxy_id: 1 });
+
+    const res = await request(app).post('/api/proxies/distribute').send({
+      mode: 'all',
+      working_proxy_ids: [1],
+      only_without_proxy: true,
+    });
+
+    expect(res.status).toBe(400);
+    expect(getProfiles()[0].proxy_id).toBe(1);
+  });
+
+  it('distribute без фильтров при пустой БД — прежнее поведение: 200, assigned 0', async () => {
+    insertProxy({ host: 'p1.com', port: 1001 });
+
+    const res = await request(app).post('/api/proxies/distribute').send({
+      mode: 'all',
+      working_proxy_ids: [1],
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.assigned_profiles).toBe(0);
   });
 });
 
