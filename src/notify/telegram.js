@@ -56,6 +56,10 @@ const notified = new Set();
 // chatId -> { messageId, runId }; правятся по мере листания/действий.
 const runMenus = new Map();
 const matrixPages = new Map();
+// Сообщения-подтверждения (после dup/retry — запуск нового прогона, /update):
+// chatId -> { messageId }. «❌ Отмена» снимает кнопки только с такого сообщения;
+// статус и меню пересобираются как раньше (сверка по messageId).
+const pendingConfirms = new Map();
 
 function deferred() {
   let resolve;
@@ -830,22 +834,34 @@ const data = String(cq.data || '');
     } else if (action === 'cstartrun') {
       const { launchRun } = require('../executor/launcher');
       await launchRun(targetId, { db });
+      if (pendingConfirms.get(chatId)?.messageId === messageId) {
+        pendingConfirms.delete(chatId);
+      }
       resultText = '▶️ Прогон запущен';
       if (fromMatrix) refreshMatrix = targetId;
       else if (fromMenu) refreshMenu = targetId;
       else editOriginal = true;
     } else if (action === 'cancelconfirm') {
-      resultText = '🚫 Отменено';
-      // Пересборка исходного сообщения той же функцией, что пост-экшен
-      // обновление; при неизменившемся тексте правим только клавиатуру.
-      if (fromMenu) {
-        editKeyboard = buildRunMenuRows(createRunQueries(db).getById(menuSlot.runId) || null).filter(Boolean);
+      const pending = pendingConfirms.get(chatId);
+      if (pending && pending.messageId === messageId) {
+        // Отмена сообщения-подтверждения (dup/retry, /update): снимаем кнопки,
+        // текст и статус/меню не трогаем.
+        pendingConfirms.delete(chatId);
+        resultText = '🚫 Отменено';
+        editKeyboard = [];
       } else {
-        const status = buildStatusMessage();
-        if (status.text === original) {
-          editKeyboard = status.keyboard;
+        resultText = '🚫 Отменено';
+        // Пересборка исходного сообщения той же функцией, что пост-экшен
+        // обновление; при неизменившемся тексте правим только клавиатуру.
+        if (fromMenu) {
+          editKeyboard = buildRunMenuRows(createRunQueries(db).getById(menuSlot.runId) || null).filter(Boolean);
         } else {
-          editOriginal = true;
+          const status = buildStatusMessage();
+          if (status.text === original) {
+            editKeyboard = status.keyboard;
+          } else {
+            editOriginal = true;
+          }
         }
       }
     } else if (action === 'dup' || action === 'retry') {
@@ -853,6 +869,15 @@ const data = String(cq.data || '');
       const result = require('../api/runs').cloneRun(targetId, mode, { db });
       if (result.ok) {
         resultText = `▶️ Создан прогон: ${truncate(result.run.name, 100)}`;
+        // П.9 (вариант B): сразу — подтверждение запуска нового прогона.
+        // Вместо меню → «Запустить» → «Подтвердить» (4 тапа) — один тап
+        // «✅ Подтвердить» (`cstartrun`). Клавиатура собирается тем же
+        // механизмом двухшагового подтверждения, что trig/startrun.
+        const confirmKeyboard = buildConfirmKeyboard(`startrun:${result.run.id}`, [
+          [{ text: '▶️ Запустить прогон', callback_data: `startrun:${result.run.id}` }],
+        ]);
+        followUpText = '☝️ Запустить новый прогон?';
+        followUpExtra = { reply_markup: { inline_keyboard: confirmKeyboard } };
       } else if (result.status === 404) {
         resultText = '⚠️ Прогон не найден';
       } else if (result.status === 400) {
@@ -900,6 +925,11 @@ const data = String(cq.data || '');
 
   if (followUpText) {
     const sent = await sendMessage(cfg, chatId, followUpText, followUpExtra);
+    // followUp с подтверждением запуска (dup/retry) — запоминаем сообщение,
+    // чтобы «❌ Отмена» сняла именно его кнопки.
+    if (sent?.message_id && (action === 'dup' || action === 'retry')) {
+      pendingConfirms.set(chatId, { messageId: sent.message_id });
+    }
     if (openMatrixRunId && sent?.message_id) {
       matrixPages.set(chatId, { messageId: sent.message_id, runId: openMatrixRunId });
     }

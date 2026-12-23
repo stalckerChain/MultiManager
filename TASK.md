@@ -1,98 +1,110 @@
-# TASK — ТЗ-16. Прокси: очистка у аккаунта и распределение выбранным
+# TASK — ТЗ-17. Telegram: подтверждение после retry, /status → /runs, /update
 
-Источник требований: `ToDo.md`, ТЗ-16 (п. 5, 10) — детали согласованы ранее.
+Источник требований: `ToDo.md`, ТЗ-17 (п. 9, 13, 14) — детали согласованы ранее.
 Программа из 5 шагов: реализация → тесты → документация → проверка.
 Коммит после каждого шага, без push. Версия **не бампается** (явного указания нет).
+`src/notify/telegram.js` в этой задаче трогаем (запрет ТЗ-14 снят — задача-владелец).
 
-## Согласованные решения (из ToDo.md ТЗ-16)
+## Согласованные решения (из ToDo.md ТЗ-17)
 
-1. **П.10 — распределение выбранным:** `profile_ids[]` (+ `only_without_proxy`)
-   в `POST /api/proxies/distribute(/preview)`; кнопка «Распределить прокси» на
-   Profiles по bulk-паттерну (`selectedRowKeys`) + галка «только без прокси».
-   Источник — radio «Все прокси / Используемые» (как два режима на странице Proxies).
-2. **П.5 — очистка прокси:** `a-select allow-clear` ставит `undefined`, JSON
-   выбрасывает `proxy_id` → бэкенд сохраняет старый прокси. В `ProfileModal.handleOk`
-   нормализовать `undefined → null` (бэкенд чистит по `null`: `src/api/profiles.js:255`).
-3. Флоу распределения на Profiles повторяет страницу Proxies:
-   модалка выбора → `ProxyPreviewModal` (фоновая проверка прокси) → подтверждение →
-   distribute → обновление списков.
-4. ТЗ-14 и ТЗ-15/ТЗ-17 не трогаем.
-
----
-
-## Шаг 1. Бэкенд: `profile_ids` и `only_without_proxy`
-
-### Требования
-1. `src/api/validate.js`: `distributePreviewSchema` и `distributeSchema` —
-   опциональные `profile_ids: uuid[] (1..500)` и `only_without_proxy: boolean`.
-2. `src/api/proxies.js`:
-   - общий хелпер целевых профилях: все → фильтр по `profile_ids` (только
-     существующие) → фильтр «только без прокси»;
-   - `startPreviewOperation` принимает опции, `profiles_count` — размер целевой
-     выборки; опции попадают в публичный статус операции;
-   - `POST /distribute` строит назначения только по целевой выборке; пусто → 400;
-   - без `profile_ids`/`only_without_proxy` поведение не меняется.
-
-### Критерии приёмки
-- [x] Preview с `profile_ids`/`only_without_proxy` показывает корректный `profiles_count`.
-- [x] Distribute назначает прокси только целевой выборке; иначе — как раньше.
-- [x] Пустая целевая выборка → 400 с понятной ошибкой.
-- [x] Тесты зелёные (44/44 в proxy-distribution.test.js).
+1. **П.9 (вариант B):** после успешного `dup`/`retry` вместо немедленного запуска
+   (которого сейчас нет — прогон создаётся, а запускать его надо из меню вручную)
+   сразу отправляется сообщение с клавиатурой **в состоянии подтверждения** запуска
+   нового прогона: механизм `buildConfirmKeyboard` + `cstartrun:<id>` — минус 4 лишних тапа.
+2. **П.13:** rename `/status` → `/runs`: код, `HELP_TEXT`, `docs/TELEGRAM.md`,
+   README ×3, TS.md, API.md ×3, тесты. Полный rename **без алиаса**.
+   Исторические записи CHANGELOG не трогаем; `/api/*/status`-эндпоинты не трогаем;
+   мусор в командном меню бота (compress/agents/deny) — старый список команд в
+   BotFather, не наш код, не трогаем.
+3. **П.14:** команда `/update` с подтверждением (паттерн `trig → ctrig`:
+   первый ответ — «☝️ Подтвердите обновление» + `cupd`/`cancelconfirm`) →
+   `git pull --ff-only`, cwd = `stAuto0_path`, таймаут, вывод с редакцией секретов
+   (`https://token@`), ошибки — сообщением, рабочий код не ломаем (только `--ff-only`);
+   git берётся из PATH.
+4. ТЗ-14/ТЗ-15/ТЗ-16 не трогаем.
 
 ---
 
-## Шаг 2. Очистка прокси у аккаунта (ProfileModal)
+## Шаг 1. П.9 — подтверждение запуска после dup/retry
 
 ### Требования
-1. `gui/src/renderer/views/ProfileModal.vue`, `handleOk`: если `form.proxy_id`
-   стал `undefined` (allow-clear) — отправлять `null`, чтобы бэкенд очистил прокси.
-2. Создание профиля без прокси тоже уходит с `proxy_id: null` (не `undefined`).
+1. `src/notify/telegram.js`, ветка `dup`/`retry`: при `result.ok` — вместо
+   (или вместе с) прежнего ответа отправлять followUp-сообщение
+   «▶️ Создан прогон: …» с клеткой подтверждения: базовая клавиатура
+   `[[▶️ Запустить прогон (startrun:<id>)]]` через `buildConfirmKeyboard`
+   → `[[✅ Подтвердить (cstartrun:<id>), ❌ Отмена (cancelconfirm)]]`.
+   Контекст (меню/матрица/статус) не важен — followUp уходит всегда.
+2. Отмена: `cancelconfirm` по сообщению подтверждения снимает кнопки
+   (Map `pendingConfirms: chatId → {messageId}` — сверка по messageId,
+   прежнее поведение для статуса/меню не меняется). Запуск `cstartrun` по нему —
+   запись из Map удаляется.
+3. Ошибки cloneRun (404/400/прочее) — без followUp, как раньше.
 
 ### Критерии приёмки
-- [x] Снятие прокси крестиком в модалке сохраняется (прокси у аккаунта очищается).
-- [x] Тест фиксирует нормализацию в `handleOk` (gui-proxy-bulk.test.js).
+- [x] dup/retry → followUp с «✅ Подтвердить» (`cstartrun:<id>`) и «❌ Отмена».
+- [x] «✅ Подтвердить» запускает новый прогон; «❌ Отмена» снимает кнопки,
+      статус/меню после отмены не ломаются.
+- [x] Ошибки cloneRun не показывают подтверждение.
+- [x] Тесты зелёные (63/63 в telegram-notify + telegram-callback, +5 новых).
 
 ---
 
-## Шаг 3. GUI: распределение прокси выбранным аккаунтам
+## Шаг 2. П.13 — rename `/status` → `/runs`
 
 ### Требования
-1. `Profiles.vue`: кнопка «Распределить прокси» в bulk-панели (disabled без
-   выделения) → модалка: radio источник (все/используемые), галка «только без
-   прокси», счётчик выделенных → «Далее».
-2. `ProxyPreviewModal.vue`: пропсы `profileIds`/`onlyWithoutProxy` → тело
-   `POST /distribute/preview`; при восстановлении активной операции сверять
-   выборку (не подхватывать чужую).
-3. После preview с `working_count > 0` — подтверждение (паттерн Proxies:
-   «Будет выполнено распределение по N аккаунтам») → `distribute` с теми же
-   опциями → `distributeSuccess` → обновить `profilesStore`/`proxiesStore`.
-   `working_count === 0` → ошибка, без distribute.
-4. `stores/proxies.js`: `previewProxies(mode, opts)` и
-   `distributeProxies(mode, workingProxyIds, opts)` — проброс опций.
-5. i18n ru/en/zh: кнопка, модалка, radio, галка, счётчик.
+1. `src/notify/telegram.js`: хендлер команды, ответ `/start`, `HELP_TEXT`,
+   все комментарии и строки-подсказки («отправьте /status заново»).
+2. Тесты: `tests/unit/telegram-notify.test.js`,
+   `tests/integration/telegram-callback.test.js` — тексты команд и ожидания.
+3. Комментарий `src/db/queries.js` про строки `/status` в Telegram.
 
 ### Критерии приёмки
-- [x] Выбрали аккаунтов → «Распределить прокси» → галка/источник → проверка →
-      подтверждение → прокси назначены только выделенным.
-- [x] Галка «только без прокси» не трогает аккаунты с прокси.
-- [x] Отмена/закрытие на любом шаге ничего не меняет.
-- [x] Тесты gui-паттернов зелёные (76/76 в gui-proxy-bulk + gui-proxies-store +
-      proxy-distribution).
+- [ ] `/runs` отвечает списком запусков; справка и `/start` указывают `/runs`.
+- [ ] Ни одного остаточного `/status`-кода в `src/` и `tests/` (кроме
+      эндпоинтов `/api/*/status`, CHANGELOG-истории и STAUTO-доков).
+- [ ] Тесты зелёные.
+
+---
+
+## Шаг 3. П.14 — команда `/update`
+
+### Требования
+1. `handleMessage`: `/update` → сообщение «☝️ Подтвердите обновление» с
+   `[[✅ Подтвердить (cupd), ❌ Отмена (cancelconfirm)]]`; в `HELP_TEXT` — новая строка.
+2. Callback `cupd` (в allowlist-ветке `handleCallbackQuery`, как `cancelconfirm`):
+   - `execFile('git', ['pull', '--ff-only'], { cwd: stAuto0_path, timeout: 120000,
+     windowsHide: true })`; cwd = `system_config.stAuto0_path` или дефолт
+     (паттерн `src/executor/launcher.js`); путь не существует → ошибка сообщением;
+   - результат (stdout+stderr, exit code) → `redactSecrets` → `truncate` →
+     сообщением; успех: «✅ Обновлено» + вывод; «Already up to date» → «✅ Уже актуально»;
+     ошибка (конфликт ff-only, нет git в PATH, таймаут) → «⚠️ …» сообщением;
+   - `redactSecrets` расширяется паттерном `https://…@` → `https://[redacted]@`
+     (секреты токенов в remote URL).
+   - Никаких `reset`/`checkout`/`stash` — только `--ff-only`, рабочий код не ломаем.
+3. `cupd` участвует в `pendingConfirms`-отмене как `cancelconfirm` (кнопки снимаются).
+
+### Критерии приёмки
+- [ ] `/update` → подтверждение → `git pull --ff-only` в `stAuto0_path`.
+- [ ] Вывод без секретов (`https://token@` → `[redacted]`), ошибки — сообщением.
+- [ ] Отмена снимает кнопки; конфликт/нет git/таймаут → понятное сообщение.
+- [ ] Тесты зелёные (мок `child_process.execFile`).
 
 ---
 
 ## Шаг 4. Документация
 
 ### Требования
-1. `CHANGELOG.md` (Unreleased): обе возможности.
-2. `docs/API.md` + `API.en.md` + `API.zh.md`: новые поля `profile_ids`,
-   `only_without_proxy` в `distribute/preview` и `distribute`.
-3. `ToDo.md`: ТЗ-16 → «В РАБОТЕ (см. TASK.md)»; ТЗ-14 → «ВЫПОЛНЕНО (v1.12.0)».
+1. `docs/TELEGRAM.md`: `/status` → `/runs` везде, `/update` с описанием
+   подтверждения и `git pull --ff-only`, п.9 — подтверждение после dup/retry.
+2. `docs/API.md` + `API.en.md` + `API.zh.md`: секция Telegram callback —
+   `cupd`, команды бота `/runs`, подтверждение после dup/retry.
+3. `README.md` / `README.en.md` / `README.zh.md`: упоминание `/status` → `/runs`.
+4. `TS.md`: строка про команду `/status` → `/runs`.
+5. `CHANGELOG.md` (Unreleased): три пункта ТЗ-17.
+6. `ToDo.md`: ТЗ-17 → «В РАБОТЕ (см. TASK.md)».
 
 ### Критерии приёмки
-- [x] Документация синхронна ru/en/zh (CHANGELOG Unreleased, API.md ×3 — `profile_ids`/
-      `only_without_proxy` в preview и distribute, ToDo.md: ТЗ-14 → v1.12.0,
-      ТЗ-16 → выполнено).
+- [ ] Документация синхронна ru/en/zh; история CHANGELOG не тронута.
 
 ---
 
@@ -103,5 +115,4 @@
 2. Коммит шага.
 
 ### Критерии приёмки
-- [x] Сьют зелёный (119 файлов, 2075 passed / 5 skipped), линт 0 errors
-      (106 warnings), `git diff --check` чистый.
+- [ ] Сьют зелёный, линт 0 errors, diff чистый.

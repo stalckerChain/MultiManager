@@ -849,6 +849,92 @@ describe('callback_query → управление прогонами и расп
     expect(createdTasks[0].status).toBe('pending');
   });
 
+  // --- ТЗ-17 п.9: подтверждение запуска после dup/retry (вариант B) ---
+
+  function findCreatedRun() {
+    return createRunQueries(database).getAll(1, 100).items
+      .find((r) => r.status === 'pending' && r.name.startsWith('Run '));
+  }
+
+  async function dupAndWaitFollowUp(runId, action = 'dup') {
+    pressCallback(`${action}:${runId}`);
+    await waitFor(() => sentMessages.some(
+      (m) => m.method === 'sendMessage' && m.payload.text.includes('Запустить новый прогон')
+    ));
+    const followUp = [...sentMessages].reverse().find(
+      (m) => m.method === 'sendMessage' && m.payload.text.includes('Запустить новый прогон')
+    );
+    return { created: findCreatedRun(), followUp };
+  }
+
+  it('dup: сразу присылает подтверждение запуска нового прогона (ТЗ-17 п.9)', async () => {
+    const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'failed' });
+    const { created, followUp } = await dupAndWaitFollowUp(run.id);
+
+    expect(created).toBeTruthy();
+    const buttons = followUp.payload.reply_markup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.text === '✅ Подтвердить' && b.callback_data === `cstartrun:${created.id}`)).toBe(true);
+    expect(buttons.some((b) => b.text === '❌ Отмена' && b.callback_data === 'cancelconfirm')).toBe(true);
+    // подтверждение — только предложение: ничего не запущено
+    expect(launchCalls).toHaveLength(0);
+  });
+
+  it('retry: подтверждение тоже отправляется (ТЗ-17 п.9)', async () => {
+    ensureProfileAndProject(database);
+    const runQ = createRunQueries(database);
+    const taskQ = createRunTaskQueries(database);
+    const run = runQ.create({ name: 'Src', status: 'completed' });
+    const ids = taskQ.batchInsert(run.id, [{ project_name: 'proj1', profile_id: 'p1' }]);
+    taskQ.updateStatus(ids[0], 'failed');
+
+    const { created, followUp } = await dupAndWaitFollowUp(run.id, 'retry');
+    expect(created).toBeTruthy();
+    const buttons = followUp.payload.reply_markup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.callback_data === `cstartrun:${created.id}`)).toBe(true);
+  });
+
+  it('cstartrun из подтверждения dup запускает новый прогон (ТЗ-17 п.9)', async () => {
+    const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'failed' });
+    const { created, followUp } = await dupAndWaitFollowUp(run.id);
+
+    pressCallback(`cstartrun:${created.id}`, followUp.payload.text, followUp.message_id);
+    await waitFor(() => launchCalls.length === 1);
+
+    expect(launchCalls).toEqual([created.id]);
+    const answers = sentMessages.filter((m) => m.method === 'answerCallbackQuery');
+    expect(answers[answers.length - 1].payload.text).toContain('Прогон запущен');
+  });
+
+  it('cancelconfirm на подтверждении dup снимает кнопки и ничего не запускает (ТЗ-17 п.9)', async () => {
+    const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'failed' });
+    const { followUp } = await dupAndWaitFollowUp(run.id);
+    sentMessages.length = 0;
+
+    pressCallback('cancelconfirm', followUp.payload.text, followUp.message_id);
+    await waitFor(() => sentMessages.some((m) => m.method === 'editMessageReplyMarkup'));
+
+    const markup = sentMessages.find((m) => m.method === 'editMessageReplyMarkup');
+    expect(markup.payload.message_id).toBe(followUp.message_id);
+    expect(markup.payload.reply_markup.inline_keyboard).toHaveLength(0);
+    // отмена не трогает текст и не пересобирает статус
+    expect(sentMessages.some((m) => m.method === 'editMessageText')).toBe(false);
+    expect(launchCalls).toHaveLength(0);
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Отменено');
+  });
+
+  it('retry без неуспешных задач не отправляет подтверждение (ТЗ-17 п.9)', async () => {
+    const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'success' });
+    pressCallback(`retry:${run.id}`);
+    await waitFor(() => sentMessages.some((m) => m.method === 'answerCallbackQuery'));
+
+    const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
+    expect(answer.payload.text).toContain('Нечего повторять');
+    expect(sentMessages.some(
+      (m) => m.method === 'sendMessage' && m.payload.text.includes('Запустить новый прогон')
+    )).toBe(false);
+  });
+
   it('stoprun: переводит running в cancelled и валит задачи', async () => {
     const { run } = seedRun(database, { runStatus: 'running', taskStatus: 'running' });
     pressCallback(`stoprun:${run.id}`);
