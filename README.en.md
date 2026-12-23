@@ -287,7 +287,7 @@ All isolated user data is stored at:
 
 ## Settings Tabs and Interface Scale
 
-The Settings page is split into tabs: **General** (server/token, theme, language, scale), **Automation** (stAuto0/Python paths, limits, Telegram, projects), **Storage** (profiles folder), **Browser** (CloakBrowser path).
+The Settings page is split into tabs: **General** (server/token, theme, language, scale), **Automation** (stAuto0/Python paths, limits, Telegram, projects), **Storage** (profiles folder), **Browser** (CloakBrowser path), **Data** (data folders — datasets).
 
 Interface scale 50–200%: hotkeys **Ctrl+=** (zoom in), **Ctrl−** (zoom out), **Ctrl+0** (reset) and a slider in General. The value persists across launches. Fonts, icons and grids of the whole MultiManager window scale together; browser profiles are not affected.
 
@@ -313,6 +313,15 @@ Settings → **Storage** tab:
 - **Clean cache** — a modal to select profiles (individually or all). Only regenerable group A caches are removed: `Cache`, `Code Cache`, `GPUCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `GrShaderCache`, `ShaderCache`, `GraphiteDawnCache`, `BrowserMetrics`, `Crashpad`. Cookies, Local/Session Storage, IndexedDB, Service Worker, Login Data, extensions and Preferences are **never touched**. Running profiles are skipped; the operation runs in the background with progress, stop and a freed-space report.
 - **Folders without a DB record** — directories in the profiles root that are not in the database (and not used via an individual profile path). Listed with sizes from the statistics scan; selective or bulk deletion with confirmation. A live profile's directory, a referenced directory, a symlink or the root itself can never be deleted.
 - **Database backups** — backup list (created on every Core start, kept 7 days), "Create and download", "Restore from file". Restore is safe: file validation → safety backup of the current DB → Core restart → swap at startup; on error — automatic rollback. Forbidden while profiles are running or runs are active.
+
+## Data Folders (Datasets)
+
+Settings → **Data** tab: several named data folders (datasets) for one installation — each with its own settings, profiles and runs. The first entry is "Default" (the app's standard folder, `%APPDATA%/MultiManager/`.
+
+- **Add** — "Choose folder" (an existing one) or "Create new"; any entry except "Default" can be **renamed** and **removed from the list** — the list only, files in the folder are not deleted.
+- **Switching** — pick a radio button and confirm: the core restarts on the chosen folder (the UI reloads). Switching is forbidden while profiles are running or runs are active (`GET /api/settings/dataset/switchable` → 409 with the reason).
+- If the active folder is missing (e.g. after moving to another computer), the app starts with default data and shows a warning with a shortcut to settings.
+- **Migration:** a data folder can be moved to another computer as a whole (fresh MultiManager install → Data tab → "Choose folder" → switch). Running two working MultiManager instances on the same folder (network share/sync) is not supported: SQLite allows only one active writer.
 
 ## Testing
 

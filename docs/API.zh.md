@@ -1711,6 +1711,15 @@ Telegram 设置更改无需重启 Core 即生效。
 
 ---
 
+### GET /api/settings/dataset/switchable
+
+数据文件夹切换守卫（数据集，ТЗ-18）：当前是否可以切换活动数据集（切换会在另一个数据文件夹上重启核心）。GUI 在确认切换前调用此端点，拒绝时显示 `error`。
+
+**响应 (200)：** `{ "switchable": true }`
+**响应 (409)：** `{ "switchable": false, "error": "<原因>", "code": "PROFILES_RUNNING" | "RUNS_RUNNING" }` — 存在正在运行/启动中的配置文件或活跃运行。
+
+---
+
 ### GET /api/settings/cloakbrowser-version
 
 获取当前CloakBrowser版本。优先级：(1) 手动设置，(2) 从缓存自动检测，(3) 默认值。

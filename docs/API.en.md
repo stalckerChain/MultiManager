@@ -1817,6 +1817,17 @@ chats.
 
 ---
 
+### GET /api/settings/dataset/switchable
+
+Guard for switching the data folder (datasets, ТЗ-18): whether the active dataset can be
+switched right now (switching restarts the core on another data folder). The GUI calls the
+endpoint before confirming the switch and shows `error` on refusal.
+
+**Response (200):** `{ "switchable": true }`
+**Response (409):** `{ "switchable": false, "error": "<reason>", "code": "PROFILES_RUNNING" | "RUNS_RUNNING" }` — running/starting profiles or active runs exist.
+
+---
+
 ### GET /api/settings/cloakbrowser-version
 
 Get current CloakBrowser version. Priority: (1) manual setting, (2) auto-detected from cache, (3) default.
