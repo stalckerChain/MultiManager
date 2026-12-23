@@ -113,7 +113,7 @@
 1. Полный `npm test`, `npm run lint`, `git diff --check`.
 
 ### Критерии приёмки
-- [ ] Сьют зелёный, линт 0 errors, diff чистый.
+- [x] Сьют зелёный (122 файла, 2121 passed / 5 skipped), линт 0 errors, diff чистый.
 
 ---
 
