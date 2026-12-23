@@ -130,15 +130,18 @@ describe('Core Manager — data dir env for forked core', () => {
     'utf8'
   );
 
-  it('forkEnv передаёт MULTIMANAGER_DATA_DIR из app.getPath(userData)', () => {
+  it('forkEnv передаёт MULTIMANAGER_DATA_DIR из активного датасета (ТЗ-18)', () => {
     const envLine = coreManagerSrc
       .split('\n')
       .find(line => line.includes('const forkEnv'));
     expect(envLine).toContain('PORT');
     expect(envLine).toContain('MULTIMANAGER_DATA_DIR');
-    expect(envLine).toContain('userData');
+    expect(envLine).toContain('resolved.dir');
     expect(envLine).not.toContain('NODE_PATH');
+    // путь разрешается через реестр датасетов из домашней папки userData
     expect(coreManagerSrc).toContain('app.getPath(\'userData\')');
+    expect(coreManagerSrc).toContain('resolveActiveDataDir');
+    expect(coreManagerSrc).toContain('readRegistry');
     expect(coreManagerSrc).not.toContain('CloakManager');
   });
 

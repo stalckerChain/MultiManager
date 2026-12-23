@@ -80,9 +80,9 @@
 3. Фикс `backup:save-as`: `path.join(resolveActiveDataDir(userData).dir, 'backups', fileName)`.
 
 ### Критерии приёмки
-- [ ] Fork Core получает путь активного датасета; смена реестра + рестарт = новый env.
-- [ ] Все IPC работают, `backup:save-as` читает из активного датасета.
-- [ ] Тесты зелёные.
+- [x] Fork Core получает путь активного датасета; смена реестра + рестарт = новый env.
+- [x] Все IPC работают, `backup:save-as` читает из активного датасета.
+- [x] Тесты зелёные (62/62: core-manager, app-data-dir, gui-datasets и др.).
 
 ---
 

@@ -5,6 +5,7 @@ app.setPath('userData', canonicalUserData(app));
 const fs = require('fs');
 const http = require('http');
 const { startCore, stopCore, getCorePort, getCoreToken, onTokenChange } = require('./core-manager');
+const datasetsMod = require('./datasets');
 const { createTray } = require('./tray');
 const { setupBrowserManager } = require('./browser-manager');
 const { activateMainWindow } = require('./main-window-utils');
@@ -320,7 +321,12 @@ if (process.platform === 'win32') {
     if (typeof fileName !== 'string' || !/^app_[\w.-]+\.db$/.test(fileName)) {
       throw new Error('Invalid backup file name');
     }
-    const src = path.join(app.getPath('userData'), 'backups', fileName);
+    // ТЗ-18: бэкапы лежат в папке АКТИВНОГО датасета (не всегда userData).
+    const activeDataDir = datasetsMod.resolveActiveDataDir(
+      app.getPath('userData'),
+      datasetsMod.readRegistry(app.getPath('userData'))
+    ).dir;
+    const src = path.join(activeDataDir, 'backups', fileName);
     if (!fs.existsSync(src)) throw new Error('Backup file not found');
     const result = await dialog.showSaveDialog(mainWindow, {
       title: 'Save database backup',
@@ -338,6 +344,82 @@ if (process.platform === 'win32') {
     stopCore();
     const port = await startCore();
     return { port, token: getCoreToken() };
+  });
+
+  // ─── Датасеты: переключаемая папка данных (ТЗ-18) ─────────────────────────
+  // Реестр — datasets.json в домашней папке (userData); читается при каждом
+  // fork Core, поэтому переключение = запись реестра + core:restart.
+
+  function datasetsInfo() {
+    const home = app.getPath('userData');
+    const reg = datasetsMod.readRegistry(home);
+    const resolved = datasetsMod.resolveActiveDataDir(home, reg);
+    return {
+      home,
+      active: reg.active,
+      activePath: resolved.dir,
+      missingPath: resolved.missingPath,
+      datasets: reg.datasets,
+    };
+  }
+
+  async function pickDataFolder(createNew) {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: createNew ? 'Create or select a new data folder' : 'Select a data folder',
+      properties: createNew ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
+    });
+    return result.canceled ? null : result.filePaths[0];
+  }
+
+  function mutateRegistry(fn) {
+    const home = app.getPath('userData');
+    const reg = datasetsMod.readRegistry(home);
+    const res = fn(reg);
+    if (res.ok) datasetsMod.writeRegistry(home, res.reg);
+    return res;
+  }
+
+  ipcMain.handle('datasets:getInfo', () => datasetsInfo());
+
+  ipcMain.handle('datasets:add', async () => {
+    const dir = await pickDataFolder(false);
+    if (!dir) return { ok: false, canceled: true };
+    const res = mutateRegistry((reg) => datasetsMod.addDataset(reg, { path: dir }, { homeDir: app.getPath('userData') }));
+    return res.ok ? { ok: true, info: datasetsInfo() } : { ok: false, error: res.error };
+  });
+
+  ipcMain.handle('datasets:create', async () => {
+    const dir = await pickDataFolder(true);
+    if (!dir) return { ok: false, canceled: true };
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (err) {
+      return { ok: false, error: `Не удалось создать папку: ${err.message}` };
+    }
+    const res = mutateRegistry((reg) => datasetsMod.addDataset(reg, { path: dir }, { homeDir: app.getPath('userData') }));
+    return res.ok ? { ok: true, info: datasetsInfo() } : { ok: false, error: res.error };
+  });
+
+  ipcMain.handle('datasets:rename', (_event, id, name) => {
+    const res = mutateRegistry((reg) => datasetsMod.renameDataset(reg, id, name));
+    return res.ok ? { ok: true, info: datasetsInfo() } : { ok: false, error: res.error };
+  });
+
+  ipcMain.handle('datasets:remove', (_event, id) => {
+    const res = mutateRegistry((reg) => datasetsMod.removeDataset(reg, id));
+    return res.ok ? { ok: true, info: datasetsInfo() } : { ok: false, error: res.error };
+  });
+
+  // Переключение: запись реестра → перезапуск Core (новый fork берёт env из
+  // реестра) → рендерер перезагружается сам (новый port/token/данные).
+  // Guard (профили/раны) рендерер вызывает ДО этого вызова.
+  ipcMain.handle('datasets:select', async (_event, id) => {
+    const res = mutateRegistry((reg) => datasetsMod.setActive(reg, id));
+    if (!res.ok) return { ok: false, error: res.error };
+    log('INFO', 'datasets:select → restarting core on', datasetsInfo().activePath);
+    stopCore();
+    const port = await startCore();
+    return { ok: true, port, token: getCoreToken(), info: datasetsInfo() };
   });
 
   // Открытие файла системным приложением (ТЗ-14 шаг 4): «Открыть лог»

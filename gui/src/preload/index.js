@@ -23,6 +23,13 @@ const ALLOWED_INVOKE = new Set([
   'open-file',
   'export:save-text',
   'core:restart',
+  // Датасеты: переключаемая папка данных (ТЗ-18)
+  'datasets:getInfo',
+  'datasets:add',
+  'datasets:create',
+  'datasets:rename',
+  'datasets:remove',
+  'datasets:select',
 ]);
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -68,6 +75,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Сохранение текстового отчёта через диалог Electron (ТЗ-14 шаг 4)
   exportSaveText: (fileName, content) => ipcRenderer.invoke('export:save-text', fileName, content),
   coreRestart: () => ipcRenderer.invoke('core:restart'),
+
+  // Датасеты: переключаемая папка данных (ТЗ-18)
+  datasetsInfo: () => ipcRenderer.invoke('datasets:getInfo'),
+  datasetsAdd: () => ipcRenderer.invoke('datasets:add'),
+  datasetsCreate: () => ipcRenderer.invoke('datasets:create'),
+  datasetsRename: (id, name) => ipcRenderer.invoke('datasets:rename', id, name),
+  datasetsRemove: (id) => ipcRenderer.invoke('datasets:remove', id),
+  datasetsSelect: (id) => ipcRenderer.invoke('datasets:select', id),
   onZoomChanged: (callback) => {
     const handler = (event, factor) => callback(factor);
     ipcRenderer.on('app:zoom-changed', handler);

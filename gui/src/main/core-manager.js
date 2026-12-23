@@ -2,9 +2,13 @@ const net = require('net');
 const path = require('path');
 const fs = require('fs');
 const { createTokenHandler } = require('./core-token-handler');
+const datasets = require('./datasets');
 
 let coreProcess = null;
 let corePort = 3000;
+// Инфо о папке данных последнего fork'а (ТЗ-18): активный датасет, missingPath
+// если папка пропала — рендерер показывает предупреждение.
+let lastDataDirInfo = null;
 
 const tokenHandler = createTokenHandler();
 tokenHandler.setLogger(log);
@@ -67,10 +71,26 @@ function onTokenReceived(token) {
 function startCoreProcess() {
   const { fork } = require('child_process');
   const userData = require('electron').app.getPath('userData');
+  // ТЗ-18: активный датасет из реестра (datasets.json в домашней папке).
+  // Читается при КАЖДОМ fork'е — смена реестра подхватывается рестартом
+  // (core:restart). Папка активного датасета пропала → фолбэк на домашнюю
+  // + missingPath для предупреждения в GUI.
+  const reg = datasets.readRegistry(userData);
+  const resolved = datasets.resolveActiveDataDir(userData, reg);
+  lastDataDirInfo = {
+    home: userData,
+    active: reg.active,
+    activePath: resolved.dir,
+    missingPath: resolved.missingPath,
+    datasets: reg.datasets,
+  };
   log('INFO', 'startCore: forking', isDev ? '(dev)' : '(packaged)', CORE_PATH);
-  log('INFO', 'MULTIMANAGER_DATA_DIR:', userData);
+  log('INFO', 'MULTIMANAGER_DATA_DIR:', resolved.dir);
+  if (resolved.missingPath) {
+    log('WARN', 'dataset folder missing, fallback to home:', resolved.missingPath);
+  }
 
-  const forkEnv = { ...process.env, PORT: corePort, MULTIMANAGER_DATA_DIR: userData };
+  const forkEnv = { ...process.env, PORT: corePort, MULTIMANAGER_DATA_DIR: resolved.dir };
 
   if (!isDev) {
     const asarNodeModules = path.join(
@@ -134,4 +154,9 @@ function onTokenChange(listener) {
   tokenHandler.onTokenChange(listener);
 }
 
-module.exports = { startCore, stopCore, getCorePort, getCoreToken, onTokenChange };
+// ТЗ-18: инфо об активном датасете для IPC datasets:getInfo.
+function getDataDirInfo() {
+  return lastDataDirInfo;
+}
+
+module.exports = { startCore, stopCore, getCorePort, getCoreToken, onTokenChange, getDataDirInfo };
