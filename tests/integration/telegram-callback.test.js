@@ -480,7 +480,7 @@ describe('Telegram callback: missed → execute (integration)', () => {
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Команды')));
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage' && m.payload.text.includes('Команды'));
-    for (const cmd of ['/status', '/profiles', '/help', '/start']) {
+    for (const cmd of ['/runs', '/profiles', '/help', '/start']) {
       expect(msg.payload.text).toContain(cmd);
     }
     expect(msg.payload.text).toContain('Кнопки');

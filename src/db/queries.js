@@ -771,7 +771,7 @@ function createRunTaskQueries(db) {
     },
 
     // Агрегат статусов задач по списку прогонов: { [runId]: { success: n, failed: n, ... } }.
-    // Один запрос на много прогонов — строки /status в Telegram.
+    // Один запрос на много прогонов — строки /runs в Telegram.
     countStatusesByRunIds(runIds) {
       if (!Array.isArray(runIds) || runIds.length === 0) return {};
       const placeholders = runIds.map(() => '?').join(',');

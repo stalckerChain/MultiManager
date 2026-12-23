@@ -20,7 +20,7 @@ const ERROR_MESSAGE_LIMIT = 500;
 const BOT_TOKEN_RE = /\d{6,}:[A-Za-z0-9_-]{20,}/g;
 // Лимит длины сообщения TG (~4096): длинные списки режем до него.
 const TG_MESSAGE_LIMIT = 4096;
-// Сколько последних прогонов показывать в /status.
+// Сколько последних прогонов показывать в /runs.
 const RUN_LIST_LIMIT = 15;
 // Матрица деталей прогона: всего 8 колонок (№ + 7 проектов) — Telegram
 // обрезает более широкие таблицы, поэтому проекты листаются страницами.
@@ -36,12 +36,12 @@ const MATRIX_PROJECT_WIDTH = 8;
 // Справка по командам бота (единый язык сообщений — как остальные тексты модуля).
 const HELP_TEXT = [
   '🤖 Команды MultiManager:',
-  '/status — статистика, последние прогоны и активные расписания с кнопками управления;',
+  '/runs — статистика, последние прогоны и активные расписания с кнопками управления;',
   '/profiles — статусы профилей (запущено / остановлено);',
   '/help — эта справка;',
   '/start — краткое приветствие.',
   '',
-  'Кнопки: /status — каждая строка прогона открывает его действия (запуск/стоп, дублирование, повтор, детали, упавшие); у расписаний — «Запустить»; в уведомлении о пропущенном слоте — «Выполнить» / «Отклонить».',
+  'Кнопки: /runs — каждая строка прогона открывает его действия (запуск/стоп, дублирование, повтор, детали, упавшие); у расписаний — «Запустить»; в уведомлении о пропущенном слоте — «Выполнить» / «Отклонить».',
 ].join('\n');
 
 // Модуль держит состояние процесса: БД, флаг остановки, контроллер abort
@@ -242,7 +242,7 @@ function buildSchedulerFailedText(scheduledRun, schedule) {
   ].join('\n');
 }
 
-// Строка прогона в списке /status: одна строка, «сам запуск» и «детали»
+// Строка прогона в списке /runs: одна строка, «сам запуск» и «детали»
 // разделены `|`. Подписи счётчиков — эмодзи, место не тратится.
 function buildRunLine(run, taskCounts) {
   const counts = taskCounts || {};
@@ -446,7 +446,7 @@ function buildCellMessage(runId, projIndex, acctIndex) {
   return lines.join('\n');
 }
 
-// Сообщение /status: статистика, последние прогоны и активные расписания
+// Сообщение /runs: статистика, последние прогоны и активные расписания
 // с кнопками управления. Возвращает { text, keyboard }.
 function buildStatusMessage() {
   const { total: runsTotal, items: runItems } = createRunQueries(db).getAll(1, 1000);
@@ -528,7 +528,7 @@ function buildRunFailedText(runId) {
   return truncate(lines.join('\n'), TG_MESSAGE_LIMIT);
 }
 
-// Правка исходного сообщения /status: пересобирает текст и клавиатуру из
+// Правка исходного сообщения /runs: пересобирает текст и клавиатуру из
 // текущего состояния БД (обновляет строки прогонов, убирает кнопки
 // завершённых переходов). Идентичный текст не правится — TG отклоняет.
 async function editStatusMessage(cfg, chatId, messageId, originalText) {
@@ -671,13 +671,13 @@ async function handleMessage(message, cfg) {
     return;
   }
   const text = (message.text || '').trim();
-  if (text === '/status' || text.startsWith('/status')) {
+  if (text === '/runs' || text.startsWith('/runs')) {
     const status = buildStatusMessage();
     await sendMessage(cfg, chatId, status.text, {
       reply_markup: { inline_keyboard: status.keyboard },
     });
   } else if (text === '/start' || text.startsWith('/start')) {
-    await sendMessage(cfg, chatId, 'MultiManager: бот мониторинга автоматизации. Команда: /status');
+    await sendMessage(cfg, chatId, 'MultiManager: бот мониторинга автоматизации. Команда: /runs');
   } else if (text === '/profiles' || text.startsWith('/profiles')) {
     await sendMessage(cfg, chatId, buildProfilesText());
   } else if (text === '/help' || text.startsWith('/help')) {
@@ -718,7 +718,7 @@ const data = String(cq.data || '');
   const cellAcctIndex = cellMatch ? Number(cellMatch[3]) : (accMatch ? Number(accMatch[2]) : null);
   const scheduledRunId = missedMatch ? missedMatch[3] : null;
 
-  // editOriginal — правка исходного сообщения /status после действия;
+  // editOriginal — правка исходного сообщения /runs после действия;
   // followUpText — ответ новым сообщением (меню / детали / упавшие клетки);
   // editKeyboard — правка только клавиатуры (подтверждение / его отмена).
   let resultText = '';
@@ -733,7 +733,7 @@ const data = String(cq.data || '');
   const messageId = cq.message?.message_id;
   const original = cq.message?.text || '';
   // Сообщение меню прогона (открыто кнопкой ⚙️ в списке) — действия правят его,
-  // а не /status. Так длинные подписи не обрезаются и список не мигает.
+  // а не /runs. Так длинные подписи не обрезаются и список не мигает.
   const menuSlot = runMenus.get(chatId);
   const fromMenu = !!(menuSlot && menuSlot.messageId === messageId);
   const fromMatrix = !!(matrixPages.get(chatId)?.messageId === messageId);
@@ -814,7 +814,7 @@ const data = String(cq.data || '');
       // подтверждение. Выполнение — по ctrig:/cstartrun:.
       const keyboard = buildConfirmKeyboard(`${action}:${targetId}`, fromMenu ? menuKeyboard : null);
       if (!keyboard) {
-        resultText = '⚠️ Устарело — отправьте /status заново';
+        resultText = '⚠️ Устарело — отправьте /runs заново';
       } else {
         resultText = '☝️ Подтвердите запуск';
         editKeyboard = keyboard;

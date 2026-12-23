@@ -268,8 +268,8 @@ describe('allowlist и команды', () => {
     telegram.start(database);
   });
 
-  it('/status из разрешённого чата отвечает счётчиками', async () => {
-    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+  it('/runs из разрешённого чата отвечает счётчиками', async () => {
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/runs' } }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.chat_id === ALLOWED_CHAT));
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage');
@@ -280,7 +280,7 @@ describe('allowlist и команды', () => {
   });
 
   it('сообщение из чужого чата игнорируется', async () => {
-    queueUpdates([{ update_id: 1, message: { chat: { id: '999' }, text: '/status' } }]);
+    queueUpdates([{ update_id: 1, message: { chat: { id: '999' }, text: '/runs' } }]);
     await new Promise((r) => setTimeout(r, 200));
     expect(sentMessages.filter((m) => m.payload.chat_id === '999')).toHaveLength(0);
   });
@@ -311,7 +311,7 @@ describe('backoff long polling', () => {
 
   it('сетевая ошибка getUpdates: цикл повторяет запрос после backoff', async () => {
     failGetUpdates = true;
-    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/runs' } }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.chat_id === ALLOWED_CHAT), 8000);
     expect(getUpdatesCalls).toBeGreaterThanOrEqual(2);
   });
@@ -463,7 +463,7 @@ describe('reload: настройки применяются без переза�
   });
 });
 
-describe('/status: последние прогоны и активные расписания', () => {
+describe('/runs: последние прогоны и активные расписания', () => {
   let database;
 
   beforeEach(() => {
@@ -507,7 +507,7 @@ describe('/status: последние прогоны и активные рас�
 
   it('список прогонов — это кнопки: строка прогона целиком, без отдельной колонки (ТЗ-13)', async () => {
     const ids = seedRunsForStatus();
-    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/runs' } }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage');
@@ -527,7 +527,7 @@ describe('/status: последние прогоны и активные рас�
     expect([...byId.values()].some((t) => t.includes('Run-old'))).toBe(true);
   });
 
-  it('/status: лимит 15 прогонов (лишние режутся, статистика первой)', async () => {
+  it('/runs: лимит 15 прогонов (лишние режутся, статистика первой)', async () => {
     ensureProfileAndProject(database);
     const runQ = createRunQueries(database);
     for (let i = 0; i < 20; i += 1) {
@@ -535,7 +535,7 @@ describe('/status: последние прогоны и активные рас�
       database.prepare('UPDATE runs SET created_at = ? WHERE id = ?')
         .run(`2026-02-${String(i + 1).padStart(2, '0')} 10:00:00`, run.id);
     }
-    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/runs' } }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage');
@@ -548,7 +548,7 @@ describe('/status: последние прогоны и активные рас�
   it('активные расписания показаны с кнопкой «Запустить», выключенные — нет', async () => {
     const { scheduleId } = seedSchedule(database);
     const inactiveId = seedInactiveSchedule();
-    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/runs' } }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage');
@@ -596,7 +596,7 @@ describe('/profiles и /help', () => {
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage'));
 
     const msg = sentMessages.find((m) => m.method === 'sendMessage');
-    expect(msg.payload.text).toContain('/status');
+    expect(msg.payload.text).toContain('/runs');
     expect(msg.payload.text).toContain('/profiles');
     expect(msg.payload.text).toContain('/help');
     expect(msg.payload.text).toContain('/start');
@@ -642,7 +642,7 @@ describe('callback_query → управление прогонами и расп
     }]);
   }
 
-  // Открыть меню прогона (ТЗ-13): кнопка ⚙️ в списке /status.
+  // Открыть меню прогона (ТЗ-13): кнопка ⚙️ в списке /runs.
   // Возвращает { messageId, text, rows } присланного сообщения.
   async function openRunMenu(runId) {
     pressCallback(`runmenu:${runId}`, '📊 Статус MultiManager');
@@ -747,7 +747,7 @@ describe('callback_query → управление прогонами и расп
     expect(buttons.some((b) => b.text === '❌ Отмена' && b.callback_data === 'cancelconfirm')).toBe(true);
   });
 
-  it('menuback: возврат из меню пересобирает список /status', async () => {
+  it('menuback: возврат из меню пересобирает список /runs', async () => {
     const { run } = seedRun(database, { runStatus: 'completed', taskStatus: 'success' });
     const menu = await openRunMenu(run.id);
 
@@ -769,11 +769,11 @@ describe('callback_query → управление прогонами и расп
     expect(launchCalls).toHaveLength(0);
   });
 
-  it('cancelconfirm: отмена возвращает исходные кнопки /status', async () => {
+  it('cancelconfirm: отмена возвращает исходные кнопки /runs', async () => {
     const { scheduleId } = seedSchedule(database);
-    // Настоящий текст /status — на нём проверяется ветка «текст не менялся»:
+    // Настоящий текст /runs — на нём проверяется ветка «текст не менялся»:
     // отмена правит только клавиатуру.
-    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/status' } }]);
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/runs' } }]);
     await waitFor(() => sentMessages.some((m) => m.method === 'sendMessage' && m.payload.text.includes('Статус')));
     const statusText = sentMessages.find((m) => m.method === 'sendMessage').payload.text;
 
