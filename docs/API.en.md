@@ -1801,7 +1801,9 @@ subscriber: scheduler behavior, `execute/dismiss`, and the WS-GUI broadcast are 
 **Buttons and `callback_data`:**
 - `exec:<schedule_id>:<run_id>` — performs the same operation as `POST /api/schedules/:sid/runs/:rid/execute`;
 - `dismiss:<schedule_id>:<run_id>` — same as `POST /api/schedules/:sid/runs/:rid/dismiss`;
-- `trig:<schedule_id>` / `startrun:<run_id>` — the first tap asks for confirmation: the button row is replaced with `ctrig:<schedule_id>` / `cstartrun:<run_id>` + `cancelconfirm`; the confirmation performs the launch, cancel restores the original `/status` message.
+- `trig:<schedule_id>` / `startrun:<run_id>` — the first tap asks for confirmation: the button row is replaced with `ctrig:<schedule_id>` / `cstartrun:<run_id>` + `cancelconfirm`; the confirmation performs the launch, cancel restores the original `/runs` message.
+- `dup:<run_id>` / `retry:<run_id>` — create a run (duplicate / failed tasks only) and send a separate message confirming its launch: `cstartrun:<new run_id>` starts the new run, `cancelconfirm` removes the buttons;
+- `cupd` — confirmation of the `/update` command: runs `git pull --ff-only` in the `stAuto0_path` directory (120 s timeout, fast-forward only); the result is a separate message, remote URL credentials are masked; `cancelconfirm` removes the buttons without any action.
 
 After a button press the buttons disappear and the outcome is appended to the message.
 Secrets (tokens, passwords, proxy credentials) never reach message texts or logs.
@@ -1809,7 +1811,8 @@ Secrets (tokens, passwords, proxy credentials) never reach message texts or logs
 **Allowlist:** notifications, commands, and button presses are processed only for chat ids
 from `telegram_chat_ids`; foreign chats are ignored (logged without content).
 
-**Bot commands:** `/status` — runs/schedules/missed counters. Available only to allowlisted
+**Bot commands:** `/runs` — runs/schedules/missed counters; `/update` — code update
+(`git pull --ff-only`) with confirmation. Commands are available only to allowlisted
 chats.
 
 ---

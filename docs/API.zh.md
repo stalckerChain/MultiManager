@@ -1697,14 +1697,17 @@ Telegram 设置更改无需重启 Core 即生效。
 **按钮与 `callback_data`：**
 - `exec:<schedule_id>:<run_id>` — 执行与 `POST /api/schedules/:sid/runs/:rid/execute` 相同的操作；
 - `dismiss:<schedule_id>:<run_id>` — 与 `POST /api/schedules/:sid/runs/:rid/dismiss` 相同；
-- `trig:<schedule_id>` / `startrun:<run_id>` — 首次点击请求确认：按钮行替换为 `ctrig:<schedule_id>` / `cstartrun:<run_id>` + `cancelconfirm`；确认后执行启动，取消恢复原始 `/status` 消息。
+- `trig:<schedule_id>` / `startrun:<run_id>` — 首次点击请求确认：按钮行替换为 `ctrig:<schedule_id>` / `cstartrun:<run_id>` + `cancelconfirm`；确认后执行启动，取消恢复原始 `/runs` 消息。
+- `dup:<run_id>` / `retry:<run_id>` — 创建运行（复制 / 仅失败任务）并单独发送其启动确认消息：`cstartrun:<新 run_id>` 启动新运行，`cancelconfirm` 移除按钮；
+- `cupd` — `/update` 命令的确认：在 `stAuto0_path` 目录中执行 `git pull --ff-only`（超时 120 秒，仅 fast-forward）；结果为单独消息，远程 URL 凭据被掩码；`cancelconfirm` 移除按钮且不执行任何操作。
 
 按下按钮后按钮消失，结果追加到消息中。机密信息（令牌、密码、代理凭据）绝不会进入消息文本或日志。
 
 **允许列表：** 通知、命令和按钮点击仅对 `telegram_chat_ids` 中的 chat_id 处理；
 其他聊天将被忽略（日志记录不含内容）。
 
-**机器人命令：** `/status` — runs/schedules/missed 计数。仅允许列表中的聊天可用。
+**机器人命令：** `/runs` — runs/schedules/missed 计数；`/update` — 代码更新
+（`git pull --ff-only`）带确认。仅允许列表中的聊天可用。
 
 ---
 

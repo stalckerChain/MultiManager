@@ -291,7 +291,7 @@ Flow:
 - **Транспорт:** Bot API по HTTPS (глобальный `fetch`, без новых зависимостей), long polling `getUpdates` (timeout 30 с), backoff 1 с → 60 с при сетевых ошибках; `stop()` прерывает цикл (AbortController + флаг). Webhook и входящие порты не используются.
 - **Кнопки missed:** inline-клавиатура `Выполнить / Отклонить`, `callback_data = exec|dismiss:<schedule_id>:<run_id>`. Нажатие выполняет те же операции, что `POST /api/schedules/:sid/runs/:rid/execute|dismiss` — общая логика вынесена в `executeMissedRun`/`dismissMissedRun` (`src/api/schedules.js`), self-HTTP не используется.
 - **Идемпотентность:** один missed-слот — одно сообщение (в памяти процесса, ключ `scheduled_run.id + status`); после рестарта Core допустим один повтор на слот.
-- **Доступ:** allowlist chat_id из конфига; чужие чаты/callback игнорируются (лог без содержимого). Команда `/status` — счётчики runs/schedules/missed.
+- **Доступ:** allowlist chat_id из конфига; чужие чаты/callback игнорируются (лог без содержимого). Команда `/runs` — счётчики runs/schedules/missed; `/update` — `git pull --ff-only` в `stAuto0_path` после подтверждения.
 - **Безопасность:** без токена (`telegram_bot_token` пуст) модуль молча выключен — ноль сетевых вызовов; токен не возвращается в GET (только `telegramHasToken`), не пишется в логи, маскируется в исходящих текстах; `error_message` обрезается до ~500 символов.
 - **Конфиг** (`system_config`, дефолт `telegram_enabled=0`): `telegram_enabled`, `telegram_bot_token`, `telegram_chat_ids` — `GET/PUT /api/settings/automation` + Settings → Automation в GUI. Изменения настроек применяются без перезапуска Core (`reload()` в модуле).
 - Подробности и пользовательская инструкция: `docs/TELEGRAM.md`, контракты полей — `docs/API.md`.

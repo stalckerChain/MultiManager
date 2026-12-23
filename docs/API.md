@@ -1900,7 +1900,9 @@ WS-GUI не меняются.
 **Кнопки и `callback_data`:**
 - `exec:<schedule_id>:<run_id>` — выполняет ту же операцию, что `POST /api/schedules/:sid/runs/:rid/execute`;
 - `dismiss:<schedule_id>:<run_id>` — ту же, что `POST /api/schedules/:sid/runs/:rid/dismiss`;
-- `trig:<schedule_id>` / `startrun:<run_id>` — первый тап просит подтверждение: ряд кнопок заменяется на `ctrig:<schedule_id>` / `cstartrun:<run_id>` + `cancelconfirm`; подтверждение выполняет запуск, отмена возвращает исходное сообщение `/status`.
+- `trig:<schedule_id>` / `startrun:<run_id>` — первый тап просит подтверждение: ряд кнопок заменяется на `ctrig:<schedule_id>` / `cstartrun:<run_id>` + `cancelconfirm`; подтверждение выполняет запуск, отмена возвращает исходное сообщение `/runs`;
+- `dup:<run_id>` / `retry:<run_id>` — создают прогон (дубль / только неуспешные задачи) и присылают отдельным сообщением подтверждение его запуска: `cstartrun:<новый run_id>` запускает новый прогон, `cancelconfirm` снимает кнопки;
+- `cupd` — подтверждение команды `/update`: выполняет `git pull --ff-only` в каталоге `stAuto0_path` (таймаут 120 с, только fast-forward); итог — отдельным сообщением, креды remote URL маскируются; `cancelconfirm` снимает кнопки без действий.
 
 После нажатия кнопки исчезают, к сообщению добавляется итог. Секреты (токены, пароли,
 прокси-креды) в тексты и логи не попадают.
@@ -1908,7 +1910,8 @@ WS-GUI не меняются.
 **Allowlist:** уведомления, команды и нажатия кнопок обрабатываются только для chat_id
 из `telegram_chat_ids`; чужие чаты игнорируются (запись в лог без содержимого).
 
-**Команды бота:** `/status` — счётчики runs/schedules/missed. Команда доступна только
+**Команды бота:** `/runs` — счётчики runs/schedules/missed; `/update` — обновление кода
+(`git pull --ff-only`) с подтверждением. Команды доступны только
 чатам из allowlist.
 
 ---
