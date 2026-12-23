@@ -399,4 +399,31 @@ router.get('/backups/restore-status', (req, res) => {
   res.json({ result: backup.getRestoreStatus() });
 });
 
+// ─── Переключение папки данных — датасеты (ТЗ-18) ───────────────────────────
+// Guard для смены активного датасета: переключение = перезапуск ядра на другую
+// папку, поэтому пока есть запущенные профили или активные прогоны — нельзя
+// (иначе осиротеют процессы браузеров и задачи). Логика зеркалит guard
+// восстановления БД выше.
+router.get('/dataset/switchable', (req, res) => {
+  const db = getDatabase();
+  const runningProfiles = createProfileQueries(db).getAll()
+    .some((p) => p.status === 'running' || p.status === 'starting');
+  if (runningProfiles) {
+    return res.status(409).json({
+      switchable: false,
+      error: 'Нельзя переключить папку данных, пока есть запущенные профили. Остановите их и повторите.',
+      code: 'PROFILES_RUNNING',
+    });
+  }
+  const activeRuns = db.prepare("SELECT COUNT(*) AS c FROM runs WHERE status = 'running'").get().c > 0;
+  if (activeRuns) {
+    return res.status(409).json({
+      switchable: false,
+      error: 'Нельзя переключить папку данных, пока идут прогоны. Дождитесь завершения и повторите.',
+      code: 'RUNS_RUNNING',
+    });
+  }
+  res.json({ switchable: true });
+});
+
 module.exports = router;
