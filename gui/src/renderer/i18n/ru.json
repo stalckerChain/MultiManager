@@ -37,7 +37,7 @@
     "title": "Менеджер профилей",
     "create": "Создать профиль",
     "createOneClick": "Генерация в 1 клик",
-    "setup": {"open":"Создать пачку","distributeOpen":"Распределить почты","title":"Пакетное создание профилей","distributeTitle":"Распределение почт","count":"Количество","startNumber":"Начальный номер","timezone":"Часовой пояс","extension":"Включённый Zerion","extensionPlaceholder":"Выберите Zerion","password":"Единый пароль Zerion","assignEmails":"Назначить свободные почты","start":"Запустить","stage":"Этап","stop":"Остановить после текущего аккаунта","results":"Результаты по аккаунтам","skippedEmails":"Пропущенные почты"},
+    "setup": {"open":"Создать пачку","distributeOpen":"Распределить почты","title":"Пакетное создание профилей","distributeTitle":"Распределение почт","count":"Количество","startNumber":"Начальный номер","numberShifted":"Заняты: {{conflicts}}. Начальный номер изменён на {{to}} — подтвердите запуск повторно.","timezone":"Часовой пояс","extension":"Включённый Zerion","extensionPlaceholder":"Выберите Zerion","password":"Единый пароль Zerion","assignEmails":"Назначить свободные почты","start":"Запустить","stage":"Этап","stop":"Остановить после текущего аккаунта","results":"Результаты по аккаунтам","skippedEmails":"Пропущенные почты"},
     "search": "Поиск профилей...",
     "bulkStart": "Запустить выбранные",
     "bulkStop": "Остановить выбранные",

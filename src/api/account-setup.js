@@ -76,6 +76,11 @@ function spawnOperation(operation, payload, paths) {
         // Accept bounded initialization errors without an operation id.
         if (event?.stage === 'failed' && typeof event.error === 'string' && event.error.length <= 300) {
           operation.status = 'failed'; operation.stage = 'failed'; operation.error = event.error;
+          // Баг 2 (1.13.1): коллизия имён приходит со структурой — занятые
+          // имена и следующий свободный start_number для модалки (выставляет
+          // номер в поле и ждёт явного подтверждения запуска).
+          if (Array.isArray(event.conflicts)) operation.conflicts = event.conflicts;
+          if (Number.isInteger(event.next_start_number)) operation.next_start_number = event.next_start_number;
         }
       } catch { /* Ignore non-protocol output. */ }
     }
