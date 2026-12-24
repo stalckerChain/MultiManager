@@ -578,7 +578,9 @@ function startAutoRefresh() {
   stopAutoRefresh();
   refreshTimer = setInterval(async () => {
     const hasRunning = store.runs.some(r => r.status === 'running');
-    if (hasRunning) {
+    // runsError: после автоперезапуска core продолжаем опрос, пока список
+    // не обновится успешно (TASK 1.13.1, баг 3).
+    if (hasRunning || store.runsError) {
       await store.fetchRuns(1, 50);
       if (expandedId.value) {
         try {

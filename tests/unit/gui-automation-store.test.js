@@ -101,12 +101,27 @@ describe('automation store', () => {
     expect(store.runs.length).toBe(3);
   });
 
-  it('fetchRuns обрабатывает ошибку', async () => {
-    client.get.mockRejectedValue(new Error('Network error'));
+  it('fetchRuns обрабатывает ошибку: список сохраняется, флаг ошибки поднят', async () => {
     const store = useAutomationStore();
+    store.runs = [{ id: 'run-001' }, { id: 'run-002' }];
+    client.get.mockRejectedValue(new Error('Network error'));
     const result = await store.fetchRuns(1, 20);
     expect(result.items).toEqual([]);
     expect(result.total).toBe(0);
+    // Регрессия бага 3 (1.13.1): сетевая ошибка не очищает Runs в пустое поле
+    expect(store.runs.length).toBe(2);
+    expect(store.runsError).toBe(true);
+  });
+
+  it('fetchRuns: успешный запрос после ошибки снимает флаг runsError', async () => {
+    const store = useAutomationStore();
+    client.get.mockRejectedValue(new Error('Network error'));
+    await store.fetchRuns(1, 20);
+    expect(store.runsError).toBe(true);
+    client.get.mockResolvedValue({ data: { items: [{ id: 'run-001' }], total: 1, page: 1 } });
+    await store.fetchRuns(1, 20);
+    expect(store.runsError).toBe(false);
+    expect(store.runs.length).toBe(1);
   });
 
   it('updateMatrix отправляет PUT /api/matrix', async () => {
@@ -137,5 +152,15 @@ describe('automation store', () => {
     const store = useAutomationStore();
     const result = await store.fetchProjects();
     expect(result).toEqual([]);
+  });
+
+  it('AutomationRuns: авто-обновление продолжается при runsError (восстановление после рестарта core)', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const src = fs.readFileSync(
+      path.join(__dirname, '..', '..', 'gui', 'src', 'renderer', 'views', 'AutomationRuns.vue'),
+      'utf8'
+    );
+    expect(src).toContain('hasRunning || store.runsError');
   });
 });

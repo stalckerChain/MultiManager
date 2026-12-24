@@ -148,8 +148,44 @@ describe('Core Manager — data dir env for forked core', () => {
   it('NODE_PATH передаётся только в packaged режиме', () => {
     const keyworkerBlock = coreManagerSrc.slice(
       coreManagerSrc.indexOf('if (!isDev) {'),
-      coreManagerSrc.indexOf('coreProcess = fork(')
+      coreManagerSrc.indexOf('const child = fork(')
     );
     expect(keyworkerBlock).toContain('forkEnv.NODE_PATH');
+  });
+});
+
+describe('Core Manager — автоперезапуск core (TASK 1.13.1, баг 3)', () => {
+  const coreManagerSrc = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'gui', 'src', 'main', 'core-manager.js'),
+    'utf8'
+  );
+
+  it('неожиданный exit планирует авто-перезапуск с лимитом попыток', () => {
+    expect(coreManagerSrc).toContain('scheduleCoreRestart');
+    expect(coreManagerSrc).toContain('MAX_RESTART_ATTEMPTS');
+    expect(coreManagerSrc).toContain('RESTART_BASE_DELAY_MS');
+    // backoff: задержка растёт с числом попыток
+    expect(coreManagerSrc).toMatch(/RESTART_BASE_DELAY_MS \* 2 \*\*/);
+  });
+
+  it('stopCore помечает процесс остановленным — exit не перезапускает', () => {
+    const i = coreManagerSrc.indexOf('function stopCore');
+    expect(i).toBeGreaterThan(-1);
+    const seg = coreManagerSrc.slice(i, i + 600);
+    expect(seg).toContain('stoppingChild = coreProcess');
+  });
+
+  it('exit-обработчик отличает ручную остановку от аварийного падения', () => {
+    const i = coreManagerSrc.indexOf("child.on('exit'");
+    expect(i).toBeGreaterThan(-1);
+    const seg = coreManagerSrc.slice(i, i + 800);
+    expect(seg).toContain('stoppingChild === child');
+    expect(seg).toContain('scheduleCoreRestart');
+  });
+
+  it('успешный старт сбрасывает счётчик попыток', () => {
+    expect(coreManagerSrc).toMatch(/restartAttempts = 0/);
+    // ручной старт отменяет отложенный таймер, чтобы не было второго fork
+    expect(coreManagerSrc).toMatch(/if \(restartTimer\) \{\s*\n\s*clearTimeout\(restartTimer\)/);
   });
 });

@@ -13,6 +13,10 @@ export const useAutomationStore = defineStore('automation', () => {
   const retryParallelLimit = ref(1);
   const loading = ref(false);
   const error = ref(null);
+  // Флаг сетевой ошибки fetchRuns (TASK 1.13.1, баг 3): пока true, Runs
+  // продолжает авто-обновление — после автоперезапуска core список
+  // восстанавливается без ручной перезагрузки страницы.
+  const runsError = ref(false);
 
   async function fetchMatrix() {
     loading.value = true;
@@ -47,6 +51,7 @@ export const useAutomationStore = defineStore('automation', () => {
     loading.value = true;
     try {
       const { data } = await client.get('/api/runs', { params: { page, limit } });
+      runsError.value = false;
       if (page === 1) {
         runs.value = data.items || [];
       } else {
@@ -55,7 +60,11 @@ export const useAutomationStore = defineStore('automation', () => {
       return data;
     } catch (err) {
       console.error('[Automation] fetchRuns failed:', err.message || err);
-      if (page === 1) runs.value = [];
+      runsError.value = true;
+      // Сетевая ошибка (core перезапускается/упал) — НЕ очищаем список:
+      // иначе Runs превращается в «No runs yet» до ручной перезагрузки
+      // (TASK 1.13.1, баг 3). Показываем прежние данные, повторный fetch
+      // сделает авто-обновление или пользователь.
       return { items: [], total: 0, page };
     } finally {
       loading.value = false;
@@ -174,7 +183,7 @@ export const useAutomationStore = defineStore('automation', () => {
   }
 
   return {
-    matrix, projects, profiles, runs, currentRun, schedules, missedRuns, retryParallelLimit, loading, error,
+    matrix, projects, profiles, runs, currentRun, schedules, missedRuns, retryParallelLimit, loading, error, runsError,
     fetchMatrix, updateMatrix, createRun, fetchRuns, fetchRun,
     startRun, cancelRun, retryRun, duplicateRun, fetchProjects, syncProjects, deleteProject, updateProject,
     fetchSchedules, createSchedule, updateSchedule, deleteSchedule, fetchMissed, executeMissed, dismissMissed, triggerSchedule,
