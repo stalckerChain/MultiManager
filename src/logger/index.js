@@ -101,6 +101,14 @@ function closeProfileLogger(profileId) {
   try {
     if (typeof entry.dest.flushSync === 'function') entry.dest.flushSync();
   } catch { /* ignore */ }
+  // Пока дескриптор закрывается, отдельные обработчики событий (child.on('exit'),
+  // child.on('error')) могут успеть обратиться к логгеру уже после вызова
+  // closeProfileLogger. Запись в закрытый SonicBoom бросает исключение, которое
+  // убивало весь core («SonicBoom destroyed»). Ранний перевод в silent делает
+  // такие записи no-op вместо фатальных.
+  try {
+    entry.logger.level = 'silent';
+  } catch { /* ignore */ }
   try {
     entry.dest.end();
   } catch { /* ignore */ }

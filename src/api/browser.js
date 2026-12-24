@@ -833,7 +833,9 @@ router.post('/:id/start', asyncHandler(async (req, res) => {
     broadcastStatus(req.params.id, 'stopped');
     profileQueries.updatePid(req.params.id, null);
     logQueries.add(req.params.id, 'error', 'Ошибка запуска', { error: err.message });
-    profileLogger.error({ profileId: req.params.id, error: err.message }, 'Ошибка запуска');
+    try {
+      profileLogger.error({ profileId: req.params.id, error: err.message }, 'Ошибка запуска');
+    } catch { /* Логгер мог быть закрыт параллельной очисткой — не роняем core. */ }
     runningProfiles.delete(req.params.id);
     profileWindows.delete(req.params.id);
     cdpPorts.delete(req.params.id);
@@ -849,11 +851,19 @@ router.post('/:id/start', asyncHandler(async (req, res) => {
 
     const stderrOutput = child._mmStderrOutput || '';
 
+    // Логгер мог быть закрыт параллельной очисткой (health-check/stop) — запись
+    // в закрытый стрим не должна ронять core; судьбу записи решает logQueries.
+    try {
+      if (stderrOutput) {
+        profileLogger.error({ profileId: req.params.id, stderr: stderrOutput }, logMsg);
+      } else {
+        profileLogger.info({ profileId: req.params.id }, logMsg);
+      }
+    } catch { /* ignore */ }
+
     if (stderrOutput) {
-      profileLogger.error({ profileId: req.params.id, stderr: stderrOutput }, logMsg);
       logQueries.add(req.params.id, 'error', logMsg, { stderr: stderrOutput });
     } else {
-      profileLogger.info({ profileId: req.params.id }, logMsg);
       logQueries.add(req.params.id, 'info', logMsg);
     }
 

@@ -108,3 +108,16 @@ function shutdown() {
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
+
+// Страховочный net (TASK 1.13.1, баг 3): непойманное исключение/отклонение
+// логируется и не убивает core — иначе GUI теряет бэкенд до ручной перезагрузки
+// (рендерер видит Network Error, списки очищаются). Корневой фикс — guard
+// записи в закрытый профильный логгер (src/logger/index.js); здесь — последний
+// рубеж, чтобы любой остаточный сценарий деградировал в лог, а не в падение.
+process.on('uncaughtException', (err) => {
+  logger.fatal({ err: err.stack || err.message }, 'Uncaught exception (core kept alive)');
+});
+process.on('unhandledRejection', (reason) => {
+  logger.error({ err: reason instanceof Error ? (reason.stack || reason.message) : String(reason) },
+    'Unhandled rejection (core kept alive)');
+});

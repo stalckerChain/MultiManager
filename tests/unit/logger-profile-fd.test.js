@@ -63,6 +63,57 @@ describe('профильные логгеры: кэш FD вместо утечк
   });
 });
 
+// Регрессия бага 1.13.1 (SonicBoom destroyed): закрытие дескриптора не должно
+// превращать последующие записи (child.on('exit') после cleanupProfile/stop)
+// в исключение, убивающее core.
+describe('запись после закрытия профильного логгера не бросает', () => {
+  afterEach(() => {
+    closeAllProfileLoggers();
+  });
+
+  it('stale-экземпляр пишет без исключения после closeProfileLogger', () => {
+    const stale = createProfileLogger('fd_stale_p1');
+    closeProfileLogger('fd_stale_p1');
+    // В pino 9 запись в логгер с закрытым dest бросает «SonicBoom destroyed»;
+    // после перевода в silent — no-op.
+    expect(() => stale.info({ profileId: 'fd_stale_p1' }, 'exit after close')).not.toThrow();
+    expect(() => stale.error({ profileId: 'fd_stale_p1' }, 'exit after close')).not.toThrow();
+  });
+
+  it('после закрытия следующий create даёт рабочий новый экземпляр', () => {
+    const stale = createProfileLogger('fd_stale_p2');
+    closeProfileLogger('fd_stale_p2');
+    const fresh = createProfileLogger('fd_stale_p2');
+    expect(fresh).not.toBe(stale);
+    expect(() => fresh.info('reopened write')).not.toThrow();
+  });
+});
+
+describe('обработчики событий процесса профиля защищены от записи в закрытый логгер', () => {
+  const browserSrc = readFileSync(resolve(root, 'src/api/browser.js'), 'utf8');
+  const indexSrc = readFileSync(resolve(root, 'src/index.js'), 'utf8');
+
+  it("child.on('exit'): запись profileLogger обёрнута в try/catch", () => {
+    const i = browserSrc.indexOf("child.on('exit', (code, signal) => {");
+    expect(i).toBeGreaterThan(-1);
+    const seg = browserSrc.slice(i, i + 1600);
+    expect(seg).toContain('try {');
+    expect(seg).toContain('catch { /* ignore */ }');
+  });
+
+  it("child.on('error'): запись profileLogger обёрнута в try/catch", () => {
+    const i = browserSrc.indexOf("child.on('error', (err) => {");
+    expect(i).toBeGreaterThan(-1);
+    const seg = browserSrc.slice(i, i + 900);
+    expect(seg).toContain('try {');
+  });
+
+  it('core имеет страховочный uncaughtException/unhandledRejection', () => {
+    expect(indexSrc).toContain("process.on('uncaughtException'");
+    expect(indexSrc).toContain("process.on('unhandledRejection'");
+  });
+});
+
 describe('вызовы закрытия логгеров на путях остановки профиля', () => {
   const browserSrc = readFileSync(resolve(root, 'src/api/browser.js'), 'utf8');
 
