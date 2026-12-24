@@ -5,12 +5,16 @@ function validate(schema) {
   return (req, res, next) => {
     const result = schema.safeParse(req.body);
     if (!result.success) {
+      const details = result.error.issues.map(i => ({
+        field: i.path.join('.'),
+        message: i.message,
+      }));
+      // Баг 1 (1.13.1): потребители показывают только err.response.data.error —
+      // перечисляем в нём все невалидные поля, а не безликое «Ошибка валидации».
+      const fields = [...new Set(details.map(d => d.field).filter(Boolean))];
       return res.status(400).json({
-        error: 'Ошибка валидации',
-        details: result.error.issues.map(i => ({
-          field: i.path.join('.'),
-          message: i.message,
-        })),
+        error: fields.length > 0 ? `Ошибка валидации: ${fields.join(', ')}` : 'Ошибка валидации',
+        details,
       });
     }
     req.body = result.data;

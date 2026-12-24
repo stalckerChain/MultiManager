@@ -106,6 +106,41 @@ describe('showProfileSaveError', () => {
     expect(arg.description).not.toContain('400');
   });
 
+  it('400 валидация: показываются ВСЕ детали полей, а не только первая (баг 1)', async () => {
+    await i18next.changeLanguage('ru');
+    const err = Object.assign(new Error('Ошибка валидации'), {
+      status: 400,
+      details: [
+        { field: 'name', message: 'name обязателен' },
+        { field: 'timezone', message: 'timezone обязателен' },
+        { field: 'proxy_id', message: 'proxy_id должен быть положительным числом' },
+      ],
+    });
+    showProfileSaveError(err);
+    const arg = notification.error.mock.calls[0][0];
+    expect(arg.description).toContain('name обязателен');
+    expect(arg.description).toContain('timezone обязателен');
+    expect(arg.description).toContain('proxy_id должен быть положительным числом');
+  });
+
+  it('400: поля уже перечислены в тексте сервера — не дублируются в деталях', async () => {
+    await i18next.changeLanguage('ru');
+    const err = Object.assign(new Error('Ошибка валидации: name, timezone'), {
+      status: 400,
+      details: [
+        { field: 'name', message: 'name обязателен' },
+        { field: 'timezone', message: 'timezone обязателен' },
+      ],
+    });
+    showProfileSaveError(err);
+    const arg = notification.error.mock.calls[0][0];
+    expect(arg.description).toContain('Ошибка валидации: name, timezone');
+    expect(arg.description).toContain('name обязателен');
+    expect(arg.description).toContain('timezone обязателен');
+    // названия полей не дублируются после двоеточия
+    expect(arg.description).not.toContain('name: name обязателен');
+  });
+
   it('сетевая ошибка: показывается только текст ошибки', async () => {
     await i18next.changeLanguage('ru');
     showProfileSaveError(new Error('Network Error'));

@@ -418,7 +418,9 @@ describe('Profiles Batch', () => {
       accounts: [{ name: 'No Platform' }],
     });
     expect(res.status).toBe(400);
-    expect(res.body.error).toBe('Ошибка валидации');
+    // Баг 1 (1.13.1): в тексте ошибки перечислены все невалидные поля
+    expect(res.body.error).toContain('Ошибка валидации');
+    expect(res.body.error).toContain('accounts.0.platform');
     expect(res.body.details).toBeDefined();
     expect(res.body.details.length).toBeGreaterThan(0);
   });
