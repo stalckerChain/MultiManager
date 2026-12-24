@@ -108,7 +108,7 @@
                     <th class="text-left p-2 border border-slate-600 bg-slate-700 whitespace-nowrap sticky top-0 z-10">{{ t('automation.columns.profileId') }}</th>
                     <th class="text-center p-2 border border-slate-600 bg-slate-700 whitespace-nowrap sticky top-0 z-10">{{ t('automation.columns.actions') }}</th>
                     <th
-                      v-for="proj in runProjects[run.id]"
+                      v-for="proj in expandedMatrix.projects"
                       :key="proj"
                       class="text-center p-2 border border-slate-600 bg-slate-700 whitespace-nowrap sticky top-0 z-10"
                     >
@@ -118,7 +118,7 @@
                 </thead>
                 <tbody>
                   <tr
-                      v-for="(group, profileKey, index) in groupedTasks(run.id)"
+                      v-for="(group, profileKey, index) in expandedMatrix.groups"
                       :key="profileKey"
                       :class="index % 5 === 0 ? 'striped-row' : ''"
                     >
@@ -135,7 +135,7 @@
                       </a-button>
                     </td>
                     <td
-                      v-for="proj in runProjects[run.id]"
+                      v-for="proj in expandedMatrix.projects"
                       :key="proj"
                       class="p-1 border border-slate-600 text-center"
                     >
@@ -229,6 +229,7 @@ import { useBrowserStore } from '../stores/browser.js';
 import client from '../api/client.js';
 import { formatLocalDateTime, getTimestampMs } from '../utils/dateTime.js';
 import { shortTaskError } from '../utils/task-error.js';
+import { buildRunMatrix, cellKey } from '../utils/run-matrix.js';
 
 const { t } = useTranslation();
 const store = useAutomationStore();
@@ -237,7 +238,14 @@ const router = useRouter();
 
 const expandedId = ref(null);
 const runTasks = ref({});
-const runProjects = ref({});
+
+// Кэш геометрии разворота (ТЗ-19 шаг 2): группировка, мапы ячеек и список
+// проектов вычисляются один раз на изменение runTasks[expandedId], а не на
+// каждый вызов из шаблона — раньше каждая ячейка строила группировку по
+// всем задачам прогона, и стоимость кадра росла как ячейки × задачи.
+const expandedMatrix = computed(() => buildRunMatrix(
+  (expandedId.value && runTasks.value[expandedId.value]) || [],
+));
 
 const showCloneModal = ref(false);
 const cloning = ref(false);
@@ -312,56 +320,29 @@ async function toggleExpand(runId) {
     try {
       const data = await store.fetchRun(runId);
       runTasks.value[runId] = data.tasks || [];
-      const projSet = new Set();
-      for (const task of runTasks.value[runId]) {
-        projSet.add(task.project_name);
-      }
-      runProjects.value[runId] = Array.from(projSet);
     } catch {
       runTasks.value[runId] = [];
-      runProjects.value[runId] = [];
     }
   }
 }
 
-function groupedTasks(runId) {
-  const tasks = runTasks.value[runId] || [];
-  const groups = {};
-  for (const task of tasks) {
-    const profileKey = task.profile_id;
-    if (!groups[profileKey]) {
-      groups[profileKey] = {
-        profileName: task.profile_name || task.profile_id,
-        profileId: task.profile_id,
-        tasks: [],
-      };
-    }
-    groups[profileKey].tasks.push(task);
-  }
-  return groups;
+function getTask(runId, projectName, profileKey) {
+  if (runId !== expandedId.value) return null;
+  return expandedMatrix.value.cellTasks.get(cellKey(profileKey, projectName)) || null;
 }
 
 function getTaskStatus(runId, projectName, profileKey) {
-  const tasks = runTasks.value[runId] || [];
-  const group = groupedTasks(runId)[profileKey];
-  if (!group) return null;
-  const task = group.tasks.find(t => t.project_name === projectName);
+  const task = getTask(runId, projectName, profileKey);
   return task ? task.status : null;
 }
 
 function getTaskLog(runId, projectName, profileKey) {
-  const tasks = runTasks.value[runId] || [];
-  const group = groupedTasks(runId)[profileKey];
-  if (!group) return null;
-  const task = group.tasks.find(t => t.project_name === projectName);
+  const task = getTask(runId, projectName, profileKey);
   return task ? task.log_file_path : null;
 }
 
 function getTaskError(runId, projectName, profileKey) {
-  const tasks = runTasks.value[runId] || [];
-  const group = groupedTasks(runId)[profileKey];
-  if (!group) return null;
-  const task = group.tasks.find(t => t.project_name === projectName);
+  const task = getTask(runId, projectName, profileKey);
   return task ? task.error_message : null;
 }
 
@@ -371,10 +352,9 @@ const taskErrorOpen = ref(false);
 const taskErrorInfo = ref(null);
 
 async function openTaskError(runId, projectName, profileKey) {
-  const group = groupedTasks(runId)[profileKey];
-  if (!group) return;
-  const task = group.tasks.find(t => t.project_name === projectName);
-  if (!task) return;
+  const task = getTask(runId, projectName, profileKey);
+  const group = expandedMatrix.value.groups[profileKey];
+  if (!task || !group) return;
   taskErrorInfo.value = {
     task,
     profileName: group.profileName,
@@ -586,11 +566,6 @@ function startAutoRefresh() {
         try {
           const data = await store.fetchRun(expandedId.value);
           runTasks.value[expandedId.value] = data.tasks || [];
-          const projSet = new Set();
-          for (const task of runTasks.value[expandedId.value]) {
-            projSet.add(task.project_name);
-          }
-          runProjects.value[expandedId.value] = Array.from(projSet);
         } catch (_e) { /* ignore */ }
       }
     }
@@ -609,9 +584,6 @@ function handleRunTaskUpdate(e) {
   if (msg && msg.run_id === expandedId.value) {
     store.fetchRun(expandedId.value).then(data => {
       runTasks.value[expandedId.value] = data.tasks || [];
-      const projSet = new Set();
-      for (const t of runTasks.value[expandedId.value]) projSet.add(t.project_name);
-      runProjects.value[expandedId.value] = Array.from(projSet);
     }).catch(() => {});
   }
 }
