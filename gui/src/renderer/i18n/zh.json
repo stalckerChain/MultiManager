@@ -492,7 +492,8 @@
     "loading": "加载中...",
     "noData": "暂无数据",
     "success": "成功",
-    "error": "错误"
+    "error": "错误",
+    "all": "全部"
   },
   "find": {
     "placeholder": "在页面中查找",

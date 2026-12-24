@@ -14,7 +14,9 @@ import i18next from '../i18n/index.js';
 const RUNS_REFRESH_MS = 1000;
 const runsRefresh = createIntervalThrottle(() => {
   try {
-    useAutomationStore().fetchRuns(1, 50).catch(() => {});
+    const store = useAutomationStore();
+    // ТЗ-19 шаг 7: обновляем текущую страницу Runs, а не всегда первую.
+    store.fetchRuns(store.runsPage, store.runsPageSize, { replace: true }).catch(() => {});
   } catch { /* store недоступен — не мешаем */ }
 }, RUNS_REFRESH_MS);
 

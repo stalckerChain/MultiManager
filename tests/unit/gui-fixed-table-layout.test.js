@@ -73,10 +73,12 @@ describe('gui fixed table layout contract', () => {
     expect(flexNoneB).toBeGreaterThanOrEqual(1);
   });
 
-  it('существующие page-size значения 10/20/50/100, row selection и table change handlers сохраняются', () => {
-    for (const p of [profilesPath, proxiesPath]) {
-      const content = read(p);
-      expect(content).toMatch(/pageSizeOptions:\s*\['10',\s*'20',\s*'50',\s*'100'\]/);
+  it('существующие page-size значения и table change handlers сохраняются (ТЗ-19 шаг 7: Profiles +250)', () => {
+    const profiles = read(profilesPath);
+    const proxies = read(proxiesPath);
+    expect(profiles).toMatch(/pageSizeOptions:\s*\['10',\s*'20',\s*'50',\s*'100',\s*'250'\]/);
+    expect(proxies).toMatch(/pageSizeOptions:\s*\['10',\s*'20',\s*'50',\s*'100'\]/);
+    for (const content of [profiles, proxies]) {
       expect(content).toMatch(/row-selection/);
       expect(content).toMatch(/:row-selection="rowSelection"/);
       expect(content).toMatch(/handleTableChange/);

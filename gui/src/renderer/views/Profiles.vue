@@ -259,7 +259,7 @@ const pagination = computed(() => ({
   current: current.value,
   pageSize: pageSize.value,
   showSizeChanger: true,
-  pageSizeOptions: ['10', '20', '50', '100'],
+  pageSizeOptions: ['10', '20', '50', '100', '250'],
 }));
 
 function handleTableChange(p) {

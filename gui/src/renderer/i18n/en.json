@@ -493,7 +493,8 @@
     "noData": "No data",
     "success": "Success",
     "error": "Error",
-    "retry": "Retry"
+    "retry": "Retry",
+    "all": "All"
   },
   "find": {
     "placeholder": "Find on page",

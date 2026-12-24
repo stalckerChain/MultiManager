@@ -21,10 +21,15 @@ describe('AutomationMatrix: альтернатива виртуализации 
     expect(src).toContain('@change="handleTableChange"');
   });
 
-  it('pageSize сохраняется между сессиями через createPageSizeStore (default 50)', () => {
-    expect(src).toContain("createPageSizeStore('multimanager.matrix.pageSize')");
-    expect(src).toContain('showSizeChanger: true');
-    expect(src).toContain("pageSizeOptions: ['10', '20', '50', '100']");
+  it('pageSize сохраняется между сессиями через createPageSizeStore (ТЗ-19 шаг 7: 100/250/500/Все, default 500)', () => {
+    expect(src).toContain("createPageSizeStore('multimanager.matrix.pageSize'");
+    expect(src).toContain("allowed: MATRIX_PAGE_SIZES");
+    expect(src).toContain("fallback: '500'");
+    expect(src).toContain("const MATRIX_PAGE_SIZES = ['100', '250', '500', 'all']");
+    // встроенный size-changer не умеет нечисловые значения → свой a-select
+    expect(src).toContain('showSizeChanger: false');
+    expect(src).toContain('<a-select-option value="all">');
+    expect(src).not.toContain('showSizeChanger: true');
   });
 
   it('смена фильтра сбрасывает страницу на первую (нет пустой страницы)', () => {

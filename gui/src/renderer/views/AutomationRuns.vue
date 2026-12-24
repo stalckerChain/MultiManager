@@ -176,6 +176,18 @@
       </div>
     </div>
 
+    <div v-if="store.runsTotal > store.runsPageSize" class="flex justify-end mt-3">
+      <a-pagination
+        :current="store.runsPage"
+        :page-size="store.runsPageSize"
+        :total="store.runsTotal"
+        :page-size-options="['50', '100']"
+        show-size-changer
+        size="small"
+        @change="handleRunsPageChange"
+      />
+    </div>
+
     <a-modal
       v-model:open="taskErrorOpen"
       :title="taskErrorInfo ? `${taskErrorInfo.projectName} × ${taskErrorInfo.profileName}` : ''"
@@ -231,6 +243,7 @@ import { formatLocalDateTime, getTimestampMs } from '../utils/dateTime.js';
 import { shortTaskError } from '../utils/task-error.js';
 import { buildRunMatrix, cellKey } from '../utils/run-matrix.js';
 import { createIntervalThrottle } from '../utils/refresh-throttle.js';
+import { createPageSizeStore } from '../utils/page-size.js';
 
 const { t } = useTranslation();
 const store = useAutomationStore();
@@ -539,7 +552,7 @@ async function handleCloneConfirm() {
       message.success(t('automation.duplicateSuccess'));
     }
     showCloneModal.value = false;
-    await store.fetchRuns(1, 50);
+    await store.fetchRuns(1, store.runsPageSize, { replace: true });
   } catch (err) {
     const msg = err?.response?.data?.error || err.message || t('common.error');
     message.error(msg);
@@ -549,7 +562,20 @@ async function handleCloneConfirm() {
 }
 
 async function refresh() {
-  await store.fetchRuns(1, 50);
+  // ТЗ-19 шаг 7: обновляем текущую страницу, а не сбрасываем на первую.
+  await store.fetchRuns(store.runsPage, store.runsPageSize, { replace: true });
+}
+
+// Пагинация списка прогонов (ТЗ-19 шаг 7): 50/100, выбор запоминается.
+// Состояние страницы живёт в сторе — WS/таймер-обновления читают его же.
+const runsPageSizeStore = createPageSizeStore('multimanager.runs.pageSize', {
+  allowed: ['50', '100'],
+  fallback: 50,
+});
+
+function handleRunsPageChange(page, size) {
+  runsPageSizeStore.set(size);
+  store.fetchRuns(page, size, { replace: true }).catch(() => {});
 }
 
 let refreshTimer = null;
@@ -562,7 +588,7 @@ function startAutoRefresh() {
     // runsError: после автоперезапуска core продолжаем опрос, пока список
     // не обновится успешно (TASK 1.13.1, баг 3).
     if (hasRunning || store.runsError) {
-      await store.fetchRuns(1, 50);
+      await store.fetchRuns(store.runsPage, store.runsPageSize, { replace: true });
       if (expandedId.value) {
         try {
           const data = await store.fetchRun(expandedId.value);
@@ -600,7 +626,7 @@ function handleRunTaskUpdate(e) {
 }
 
 onMounted(() => {
-  store.fetchRuns(1, 50);
+  store.fetchRuns(1, runsPageSizeStore.get(), { replace: true });
   store.fetchRetryParallelLimit();
   startAutoRefresh();
   durationTimer = setInterval(() => {

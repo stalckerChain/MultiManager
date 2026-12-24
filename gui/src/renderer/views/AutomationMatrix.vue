@@ -9,6 +9,16 @@
         <a-button :loading="syncing" @click="handleSyncProjects">
           <ReloadOutlined /> {{ t('settings.syncProjects') }}
         </a-button>
+        <a-select
+          :value="String(pageSizeSetting)"
+          style="width: 130px"
+          @change="handlePageSizeChange"
+        >
+          <a-select-option value="100">100</a-select-option>
+          <a-select-option value="250">250</a-select-option>
+          <a-select-option value="500">500</a-select-option>
+          <a-select-option value="all">{{ t('common.all') }}</a-select-option>
+        </a-select>
         <a-input
           v-model:value="searchQuery"
           :placeholder="t('automation.searchProfile')"
@@ -223,24 +233,38 @@ watch(searchQuery, (value) => {
 
 // Window of rows via built-in a-table pagination (ant-design-vue 4.x has no
 // `virtual` prop) — DOM holds at most `pageSize` rows instead of all profiles.
-const matrixPageSize = createPageSizeStore('multimanager.matrix.pageSize');
+// ТЗ-19 шаг 7: опции 100/250/500/Все (дефолт 500), 10/20/50 убраны.
+// «Все» = размер равен числу отфильтрованных строк (маркер 'all' в
+// localStorage). Встроенный size-changer antd не умеет нечисловые значения →
+// собственный a-select, показ size-changer отключён.
+const MATRIX_PAGE_SIZES = ['100', '250', '500', 'all'];
+const matrixPageSize = createPageSizeStore('multimanager.matrix.pageSize', {
+  allowed: MATRIX_PAGE_SIZES,
+  fallback: '500',
+});
 const current = ref(1);
-const pageSize = ref(matrixPageSize.get());
+const pageSizeSetting = ref(matrixPageSize.get()); // число или 'all'
+const effectivePageSize = computed(() => (
+  pageSizeSetting.value === 'all'
+    ? Math.max(filteredProfiles.value.length, 1)
+    : Number(pageSizeSetting.value)
+));
 const pagination = computed(() => ({
   current: current.value,
-  pageSize: pageSize.value,
-  showSizeChanger: true,
-  pageSizeOptions: ['10', '20', '50', '100'],
+  pageSize: effectivePageSize.value,
+  showSizeChanger: false,
 }));
 
+function handlePageSizeChange(value) {
+  const parsed = value === 'all' ? 'all' : Number(value);
+  if (parsed === pageSizeSetting.value) return;
+  pageSizeSetting.value = parsed;
+  matrixPageSize.set(parsed);
+  current.value = 1;
+}
+
 function handleTableChange(p) {
-  if (p.pageSize !== pageSize.value) {
-    pageSize.value = p.pageSize;
-    matrixPageSize.set(p.pageSize);
-    current.value = 1;
-  } else {
-    current.value = p.current;
-  }
+  current.value = p.current || 1;
 }
 
 // Reset to first page when the filter changes, so the user never lands on an

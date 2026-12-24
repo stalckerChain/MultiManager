@@ -47,15 +47,28 @@ export const useAutomationStore = defineStore('automation', () => {
     return res.data;
   }
 
-  async function fetchRuns(page = 1, limit = 20) {
+  // Состояние страницы списка прогонов (ТЗ-19 шаг 7): Runs-страница
+  // листает a-pagination по этим значениям, WS/таймер-обновления
+  // перечитывают текущую страницу, а не всегда первую.
+  const runsPage = ref(1);
+  const runsPageSize = ref(50);
+  const runsTotal = ref(0);
+
+  async function fetchRuns(page = 1, limit = 20, opts = {}) {
     loading.value = true;
     try {
       const { data } = await client.get('/api/runs', { params: { page, limit } });
       runsError.value = false;
-      if (page === 1) {
-        runs.value = data.items || [];
+      runsPage.value = page;
+      runsPageSize.value = limit;
+      runsTotal.value = data.total || 0;
+      const items = data.items || [];
+      // replace: страница >1 заменяет список (смена страницы в Runs);
+      // append по-прежнему нужен «Ещё» в Истории (AutomationHistory).
+      if (page === 1 || opts.replace) {
+        runs.value = items;
       } else {
-        runs.value.push(...(data.items || []));
+        runs.value.push(...items);
       }
       return data;
     } catch (err) {
@@ -184,6 +197,7 @@ export const useAutomationStore = defineStore('automation', () => {
 
   return {
     matrix, projects, profiles, runs, currentRun, schedules, missedRuns, retryParallelLimit, loading, error, runsError,
+    runsPage, runsPageSize, runsTotal,
     fetchMatrix, updateMatrix, createRun, fetchRuns, fetchRun,
     startRun, cancelRun, retryRun, duplicateRun, fetchProjects, syncProjects, deleteProject, updateProject,
     fetchSchedules, createSchedule, updateSchedule, deleteSchedule, fetchMissed, executeMissed, dismissMissed, triggerSchedule,
