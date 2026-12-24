@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 
+// Полный импорт графа (vue/pinia/ant-design-vue) на каждом resetModules
+// дорогой — под полным сьютом упирался в дефолтные 5 с.
+vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+
 // Антидрен: i18n и API-клиент не нужны для логики сокета.
 vi.mock('../../gui/src/renderer/i18n/index.js', () => ({
   default: { changeLanguage: vi.fn(), t: vi.fn((k) => k) },
@@ -44,6 +48,9 @@ class FakeWebSocket {
 // vi.resetModules() сбрасывает реестр целиком, поэтому vue/pinia/сторы
 // импортируются заново динамически — иначе тест работал бы с двумя копиями
 // vue (старой статической и новой) и scheduler не совпал бы.
+// Один цикл на файл: загрузка модуля одна, сценарий последовательный —
+// так нет ни перекрёстного загрязняния состояния между тестами, ни
+// повторной оплаты импорта.
 let vue;
 async function loadModule() {
   vi.resetModules();
@@ -66,57 +73,42 @@ describe('ТЗ-19 шаг 6: useWebSocket — синглтон соединени
     delete globalThis.WebSocket;
   });
 
-  it('повторный connect() не плодит сокеты (OPEN и CONNECTING — no-op)', async () => {
-    const { useWebSocket, useAppStore } = await loadModule();
-    const appStore = useAppStore();
-    appStore.port = 3000;
-    appStore.token = 'tok';
-
-    const consumerA = useWebSocket();
-    consumerA.connect();
-    consumerA.connect(); // сокет ещё CONNECTING — второй не создаётся
-
-    expect(FakeWebSocket.instances).toHaveLength(1);
-
-    FakeWebSocket.instances[0].open();
-    consumerA.connect(); // уже OPEN
-    expect(FakeWebSocket.instances).toHaveLength(1);
-  });
-
-  it('два потребителя → watchers port/token регистрируются один раз', async () => {
+  it('один сокет: идемпотентный connect, watchers один раз, refcount', async () => {
     const { useWebSocket, useAppStore } = await loadModule();
     const appStore = useAppStore();
     appStore.port = 3000;
     appStore.token = 'tok1';
 
-    useWebSocket(); // например Layout
-    useWebSocket(); // например Profiles
+    // Два потребителя (Layout + Profiles) — watchers должны зарегистрироваться один раз
+    const consumerA = useWebSocket();
+    useWebSocket();
+
+    // connect() идемпотентен: OPEN и CONNECTING — no-op
+    consumerA.connect();
+    consumerA.connect();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    FakeWebSocket.instances[0].open();
+    consumerA.connect();
+    expect(FakeWebSocket.instances).toHaveLength(1);
 
     // Смена токена: один переподключающий цикл, а не по циклу на потребителя
     appStore.token = 'tok2';
     await vue.nextTick();
-
-    expect(FakeWebSocket.instances).toHaveLength(1);
-    expect(FakeWebSocket.instances[0].url).toContain('tok2');
-
-    // Повторная смена порта — снова ровно один новый сокет
-    appStore.port = 3001;
-    await vue.nextTick();
     expect(FakeWebSocket.instances).toHaveLength(2);
     expect(FakeWebSocket.instances[0].readyState).toBe(FakeWebSocket.CLOSED);
-    expect(FakeWebSocket.instances[1].url).toContain('3001');
-  });
+    expect(FakeWebSocket.instances[1].url).toContain('tok2');
 
-  it('присвоение того же значения port не вызывает переподключение', async () => {
-    const { useWebSocket, useAppStore } = await loadModule();
-    const appStore = useAppStore();
-    appStore.port = 3000;
-    appStore.token = 'tok';
-
-    useWebSocket();
-    appStore.port = 3000; // то же значение — watcher не срабатывает
+    // Смена порта — снова ровно один новый сокет
+    appStore.port = 3001;
     await vue.nextTick();
-    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(FakeWebSocket.instances[1].readyState).toBe(FakeWebSocket.CLOSED);
+    expect(FakeWebSocket.instances[2].url).toContain('3001');
+
+    // Присвоение того же значения — переподключения нет
+    appStore.port = 3001;
+    await vue.nextTick();
+    expect(FakeWebSocket.instances).toHaveLength(3);
   });
 
   it('источник: refcount на unmount, общий сокет, watchers в detached scope', () => {
