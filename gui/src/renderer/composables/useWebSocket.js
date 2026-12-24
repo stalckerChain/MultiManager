@@ -4,7 +4,19 @@ import { useAppStore } from '../stores/app.js';
 import { useProfilesStore } from '../stores/profiles.js';
 import { useAutomationStore } from '../stores/automation.js';
 import { useSyncStore } from '../stores/sync.js';
+import { createIntervalThrottle } from '../utils/refresh-throttle.js';
 import i18next from '../i18n/index.js';
+
+// ТЗ-19 шаг 3: пачки run_task_update коалесцируются — fetchRuns уходит не
+// чаще раза в секунду (trailing), а не на каждое событие. Событие
+// 'run-task-update' продолжает доставляться по одному на сообщение — его
+// троттлит потребитель (AutomationRuns).
+const RUNS_REFRESH_MS = 1000;
+const runsRefresh = createIntervalThrottle(() => {
+  try {
+    useAutomationStore().fetchRuns(1, 50).catch(() => {});
+  } catch { /* store недоступен — не мешаем */ }
+}, RUNS_REFRESH_MS);
 
 export function useWebSocket() {
   const appStore = useAppStore();
@@ -89,8 +101,7 @@ export function useWebSocket() {
           }
           case 'run_task_update': {
             try {
-              const automationStore = useAutomationStore();
-              automationStore.fetchRuns(1, 50).catch(() => {});
+              runsRefresh.schedule();
               window.dispatchEvent(new CustomEvent('run-task-update', { detail: msg }));
             } catch {}
             break;

@@ -230,6 +230,7 @@ import client from '../api/client.js';
 import { formatLocalDateTime, getTimestampMs } from '../utils/dateTime.js';
 import { shortTaskError } from '../utils/task-error.js';
 import { buildRunMatrix, cellKey } from '../utils/run-matrix.js';
+import { createIntervalThrottle } from '../utils/refresh-throttle.js';
 
 const { t } = useTranslation();
 const store = useAutomationStore();
@@ -579,12 +580,22 @@ function stopAutoRefresh() {
   }
 }
 
+// ТЗ-19 шаг 3: пачки run_task_update раскрытого прогона коалесцируются —
+// fetchRun уходит не чаще раза в секунду (trailing), а не на каждое событие.
+// Проверка expandedId — на момент выполнения: к моменту таймера прогон мог
+// быть свёрнут, тогда fetch не нужен.
+const runTasksRefresh = createIntervalThrottle(() => {
+  const runId = expandedId.value;
+  if (!runId) return;
+  store.fetchRun(runId).then(data => {
+    runTasks.value[runId] = data.tasks || [];
+  }).catch(() => {});
+}, 1000);
+
 function handleRunTaskUpdate(e) {
   const msg = e.detail;
   if (msg && msg.run_id === expandedId.value) {
-    store.fetchRun(expandedId.value).then(data => {
-      runTasks.value[expandedId.value] = data.tasks || [];
-    }).catch(() => {});
+    runTasksRefresh.schedule();
   }
 }
 
@@ -600,6 +611,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   stopAutoRefresh();
+  runTasksRefresh.cancel();
   if (durationTimer) {
     clearInterval(durationTimer);
     durationTimer = null;
