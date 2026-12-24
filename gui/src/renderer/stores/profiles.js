@@ -8,15 +8,21 @@ export const useProfilesStore = defineStore('profiles', () => {
   const loading = ref(false);
 
   async function fetchAll() {
-    loading.value = true;
+    // ТЗ-19 шаг 5 (stale-while-revalidate): гейт loading — только когда
+    // данных ещё нет (первый вход); при уже загруженном списке обновление
+    // идёт в фоне и таблица не показывает спиннер.
+    const hasData = profiles.value.length > 0;
+    if (!hasData) loading.value = true;
     try {
       const { data } = await client.get('/api/profiles');
       profiles.value = data;
     } catch (err) {
-      profiles.value = [];
+      // Ошибка фонового обновления не затирает существующие данные —
+      // пустой список остаётся только если его и не было.
+      if (!hasData) profiles.value = [];
       console.error('[Profiles] fetchAll failed:', err.message || err);
     } finally {
-      loading.value = false;
+      if (!hasData) loading.value = false;
     }
   }
 
