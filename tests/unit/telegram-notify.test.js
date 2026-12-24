@@ -22,6 +22,10 @@ let queuedUpdates;
 let updateWaiters;
 let getUpdatesCalls;
 let failGetUpdates;
+// Вызовы setMyCommands (ТЗ-19 шаг 1) идут в отдельный список, чтобы не
+// ломать точные ассерты на sentMessages в существующих тестах.
+let syncCommandsCalls;
+let failSetCommands;
 
 function makeFetchMock() {
   return vi.fn((url, opts) => {
@@ -47,6 +51,17 @@ function makeFetchMock() {
           opts.signal.addEventListener('abort', () => reject(new Error('This operation was aborted')));
         }
       });
+    }
+    if (method === 'setMyCommands') {
+      syncCommandsCalls.push(body);
+      if (failSetCommands) {
+        failSetCommands = false;
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ ok: false, description: 'Bad Request: invalid commands' }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true, result: { ok: true } }) });
     }
     sentMessages.push({ method, payload: body, message_id: 100 + sentMessages.length + 1 });
     return Promise.resolve({
@@ -122,6 +137,8 @@ beforeEach(() => {
   updateWaiters = [];
   getUpdatesCalls = 0;
   failGetUpdates = false;
+  syncCommandsCalls = [];
+  failSetCommands = false;
   global.fetch = makeFetchMock();
 });
 
@@ -1264,5 +1281,48 @@ describe('ТЗ-17 п.14: /update — git pull с подтверждением', 
     expect(execCalls).toHaveLength(0);
     const answer = sentMessages.find((m) => m.method === 'answerCallbackQuery');
     expect(answer.payload.text).toContain('Отменено');
+  });
+});
+
+describe('ТЗ-19 шаг 1: меню команд из кода (setMyCommands)', () => {
+  it('старт включённого модуля → ровно один setMyCommands с 5 командами', async () => {
+    telegram.start(seedDb());
+    await waitFor(() => syncCommandsCalls.length > 0);
+
+    expect(syncCommandsCalls).toHaveLength(1);
+    const commands = syncCommandsCalls[0].commands;
+    expect(commands.map((c) => c.command)).toEqual(['runs', 'profiles', 'update', 'help', 'start']);
+    for (const c of commands) {
+      expect(typeof c.description).toBe('string');
+      expect(c.description.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('выключенный модуль (без токена) — вызова нет вообще', async () => {
+    telegram.start(seedDb({ withToken: false }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(syncCommandsCalls).toHaveLength(0);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('ok:false от Bot API — warn, но опрос и команды работают', async () => {
+    failSetCommands = true;
+    telegram.start(seedDb());
+    await waitFor(() => syncCommandsCalls.length > 0);
+
+    queueUpdates([{ update_id: 1, message: { chat: { id: ALLOWED_CHAT }, text: '/help' } }]);
+    await waitFor(() => sentMessages.some(
+      (m) => m.method === 'sendMessage' && m.payload.text.includes('Команды MultiManager'),
+    ));
+  });
+
+  it('reload() (смена конфига) → setMyCommands уходит повторно', async () => {
+    const database = seedDb();
+    telegram.start(database);
+    await waitFor(() => syncCommandsCalls.length === 1);
+
+    telegram.reload();
+    await waitFor(() => syncCommandsCalls.length === 2);
   });
 });

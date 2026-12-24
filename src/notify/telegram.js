@@ -45,6 +45,33 @@ const HELP_TEXT = [
   'Кнопки: /runs — каждая строка прогона открывает его действия (запуск/стоп, дублирование, повтор, детали, упавшие); у расписаний — «Запустить»; в уведомлении о пропущенном слоте — «Выполнить» / «Отклонить».',
 ].join('\n');
 
+// Меню команд «/» в чате (Bot API setMyCommands). Полная замена списка
+// default-scope — deleteMyCommands не нужен; меню всегда соответствует
+// обрабатываемым командам, ручная настройка BotFather не требуется.
+const BOT_COMMANDS = [
+  { command: 'runs', description: 'Статистика и управление прогонами' },
+  { command: 'profiles', description: 'Статусы профилей' },
+  { command: 'update', description: 'Обновить код (git pull) с подтверждением' },
+  { command: 'help', description: 'Справка по командам' },
+  { command: 'start', description: 'Краткое приветствие' },
+];
+
+// Синхронизация меню команд при старте модуля. Fire-and-forget: вызывается
+// без await из start() (не блокирует опрос); сбой — warn, модуль продолжает
+// работать. Повторный вызов идемпотентен (setMyCommands заменяет список).
+async function syncCommands() {
+  const cfg = readConfig();
+  if (!cfg || !cfg.enabled || !cfg.token) return;
+  try {
+    const data = await callApi(cfg.token, 'setMyCommands', { commands: BOT_COMMANDS });
+    if (!data || data.ok !== true) {
+      logger.warn({ err: (data && data.description) || 'unknown' }, 'telegram: setMyCommands отклонён');
+    }
+  } catch (err) {
+    logger.warn({ err: err.message }, 'telegram: setMyCommands не удался');
+  }
+}
+
 // Модуль держит состояние процесса: БД, флаг остановки, контроллер abort
 // для long-polling и множество идемпотентности уведомлений.
 let db = null;
@@ -1157,6 +1184,7 @@ function start(database) {
   offset = 0;
   abortController = new AbortController();
   stopDeferred = deferred();
+  syncCommands(); // без await — меню команд синхронизируется в фоне
   onBroadcast(notify);
   pollLoop().catch((err) => {
     logger.error({ err: err.message }, 'telegram: цикл опроса упал');

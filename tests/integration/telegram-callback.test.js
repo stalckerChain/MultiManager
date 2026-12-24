@@ -44,6 +44,10 @@ function makeFetchMock() {
         }
       });
     }
+    if (method === 'setMyCommands') {
+      // ТЗ-19: меню команд — не сообщение чату, в sentMessages не попадает.
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true, result: { ok: true } }) });
+    }
     sentMessages.push({ method, payload: body, message_id: 100 + sentMessages.length + 1 });
     return Promise.resolve({
       ok: true,
